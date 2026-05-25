@@ -8,6 +8,7 @@ import com.googlecode.lanterna.input.KeyStroke
 import com.googlecode.lanterna.input.KeyType
 import com.googlecode.lanterna.screen.Screen
 import com.googlecode.lanterna.screen.TerminalScreen
+import com.googlecode.lanterna.screen.Screen.RefreshType
 import com.googlecode.lanterna.terminal.Terminal
 import com.googlecode.lanterna.terminal.ansi.ANSITerminal
 import java.nio.charset.Charset
@@ -98,12 +99,37 @@ private fun stty(vararg args: String): String {
 
 private fun currentTerminalSize(): TerminalSize {
     tmuxPaneSize()?.let { return it }
+    sttySize()?.let { return it }
+    tputSize()?.let { return it }
     val cols = System.getenv("COLUMNS")?.toIntOrNull()
     val rows = System.getenv("LINES")?.toIntOrNull()
     return TerminalSize(
         cols?.coerceAtLeast(70) ?: 80,
         rows?.coerceAtLeast(20) ?: 24,
     )
+}
+
+private fun sttySize(): TerminalSize? {
+    val output = runCatching { stty("size") }.getOrNull() ?: return null
+    val parts = output.split(Regex("\\s+"))
+    val height = parts.getOrNull(0)?.toIntOrNull() ?: return null
+    val width = parts.getOrNull(1)?.toIntOrNull() ?: return null
+    return TerminalSize(width.coerceAtLeast(70), height.coerceAtLeast(20))
+}
+
+private fun tputSize(): TerminalSize? {
+    val height = runCatching { commandOutput("tput", "lines").toIntOrNull() }.getOrNull() ?: return null
+    val width = runCatching { commandOutput("tput", "cols").toIntOrNull() }.getOrNull() ?: return null
+    return TerminalSize(width.coerceAtLeast(70), height.coerceAtLeast(20))
+}
+
+private fun commandOutput(vararg args: String): String {
+    val process = ProcessBuilder(*args)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
+        .start()
+    val output = process.inputStream.bufferedReader().readText().trim()
+    process.waitFor()
+    return output
 }
 
 private fun tmuxPaneSize(): TerminalSize? {
@@ -181,7 +207,6 @@ private class KamigamiTui(
         render()
         while (running) {
             handleKey(screen.readInput())
-            render()
         }
 
         scanJob.cancelAndJoin()
@@ -205,16 +230,38 @@ private class KamigamiTui(
                     running = false
                 } else {
                     input += c
+                    renderInputLine()
                 }
             }
-            KeyType.Backspace -> input = input.dropLast(1)
+            KeyType.Backspace -> {
+                input = input.dropLast(1)
+                renderInputLine()
+            }
             KeyType.Enter -> submitInput()
-            KeyType.Tab -> focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
-            KeyType.ReverseTab -> focusedPane = Pane.entries[(focusedPane.ordinal + Pane.entries.size - 1) % Pane.entries.size]
-            KeyType.ArrowUp -> scrollFocused(1)
-            KeyType.ArrowDown -> scrollFocused(-1)
-            KeyType.PageUp -> scrollFocused(8)
-            KeyType.PageDown -> scrollFocused(-8)
+            KeyType.Tab -> {
+                focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
+                render()
+            }
+            KeyType.ReverseTab -> {
+                focusedPane = Pane.entries[(focusedPane.ordinal + Pane.entries.size - 1) % Pane.entries.size]
+                render()
+            }
+            KeyType.ArrowUp -> {
+                scrollFocused(1)
+                render()
+            }
+            KeyType.ArrowDown -> {
+                scrollFocused(-1)
+                render()
+            }
+            KeyType.PageUp -> {
+                scrollFocused(8)
+                render()
+            }
+            KeyType.PageDown -> {
+                scrollFocused(-8)
+                render()
+            }
             KeyType.Escape -> escapeSequence = "\u001B"
             KeyType.EOF -> running = false
             else -> Unit
@@ -237,10 +284,12 @@ private class KamigamiTui(
                 else -> Unit
             }
             escapeSequence = ""
+            render()
             return true
         }
         if (c == '\t') {
             focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
+            render()
             return true
         }
         return false
@@ -250,6 +299,7 @@ private class KamigamiTui(
         val line = input.trim()
         input = ""
         if (line.isBlank()) return
+        renderInputLine()
         appendCommand("> $line")
         handleCommand(line)
     }
@@ -518,8 +568,8 @@ private class KamigamiTui(
             val robotsHeight = (bodyHeight / 2).coerceAtLeast(6)
             val commandsHeight = bodyHeight - robotsHeight
 
-            screen.clear()
             val g = screen.newTextGraphics()
+            g.fill(' ')
             g.backgroundColor = TextColor.ANSI.BLACK
             g.foregroundColor = TextColor.ANSI.WHITE
             g.putString(0, 0, "Open Kamigami TUI".fit(width), SGR.BOLD)
@@ -559,7 +609,22 @@ private class KamigamiTui(
             g.putString(0, inputY, ("> $input").fit(width))
             g.putString(0, statusY, "Tab pane | Up/Down scroll | PgUp/PgDn jump | commands: help, connect <n>, disconnect <n>, quit".fit(width), SGR.BOLD)
             screen.cursorPosition = TerminalPosition((2 + input.length).coerceAtMost(width - 1), inputY)
-            screen.refresh()
+            screen.refresh(RefreshType.DELTA)
+        }
+    }
+
+    private fun renderInputLine() {
+        synchronized(lock) {
+            val size = currentTerminalSize()
+            val width = size.columns.coerceAtLeast(70)
+            val inputY = size.rows.coerceAtLeast(20) - 2
+            val g = screen.newTextGraphics()
+            g.backgroundColor = TextColor.ANSI.BLACK
+            g.foregroundColor = TextColor.ANSI.WHITE
+            g.putString(0, inputY, " ".repeat(width))
+            g.putString(0, inputY, ("> $input").fit(width))
+            screen.cursorPosition = TerminalPosition((2 + input.length).coerceAtMost(width - 1), inputY)
+            screen.refresh(RefreshType.DELTA)
         }
     }
 
