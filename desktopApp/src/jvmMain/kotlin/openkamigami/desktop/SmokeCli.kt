@@ -269,6 +269,15 @@ private class KamigamiTui(
     }
 
     private fun handleControlCharacter(c: Char): Boolean {
+        if (c == '\r' || c == '\n') {
+            submitInput()
+            return true
+        }
+        if (c == '\b' || c.code == 127) {
+            input = input.dropLast(1)
+            renderInputLine()
+            return true
+        }
         if (escapeSequence.isNotEmpty() || c == '\u001B') {
             escapeSequence += c
             when (escapeSequence) {

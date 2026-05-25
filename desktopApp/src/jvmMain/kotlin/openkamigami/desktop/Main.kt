@@ -169,7 +169,47 @@ private fun DesktopControlScreen() {
                 onClick = {
                     val pending = robots.filter { !it.connected && !it.connecting }
                     logs += "Connecting ${pending.size} robot(s)"
-                    pending.forEach(::connectRobot)
+                    pending.forEach { robot ->
+                        updateRobot(robot.advertisement.id.value) { it.copy(connecting = true) }
+                    }
+                    scope.launch {
+                        val results = withContext(Dispatchers.IO) {
+                            pending.map { robot ->
+                                async {
+                                    val transport = BluezRobotTransport()
+                                    val result = connectWithRetries(
+                                        robot = robot.advertisement,
+                                        transport = transport,
+                                        attempts = 5,
+                                        writeBlue = true,
+                                    )
+                                    val battery = if (result.connected) {
+                                        runCatching { transport.readBatteryLevel() }.getOrNull()
+                                    } else {
+                                        null
+                                    }
+                                    DesktopConnectResult(robot, transport, result, battery)
+                                }
+                            }.awaitAll()
+                        }
+                        results.forEach { connectedResult ->
+                            val id = connectedResult.robot.advertisement.id.value
+                            if (connectedResult.result.connected) {
+                                updateRobot(id) {
+                                    it.copy(
+                                        connected = true,
+                                        connecting = false,
+                                        batteryPercent = connectedResult.batteryPercent,
+                                        transport = connectedResult.transport,
+                                    )
+                                }
+                            } else {
+                                withContext(Dispatchers.IO) { runCatching { connectedResult.transport.disconnect() } }
+                                updateRobot(id) { it.copy(connecting = false, transport = null) }
+                            }
+                            logs += connectedResult.result.message
+                        }
+                    }
                 },
             ) {
                 Text("Connect all")
@@ -340,6 +380,13 @@ private data class ConnectedDesktopRobot(
     val id: String,
     val label: String,
     val transport: BluezRobotTransport,
+)
+
+private data class DesktopConnectResult(
+    val robot: DesktopRobot,
+    val transport: BluezRobotTransport,
+    val result: ConnectAttemptResult,
+    val batteryPercent: Int?,
 )
 
 private data class ConnectAttemptResult(
