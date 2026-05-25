@@ -1,0 +1,12 @@
+.DS_Store
+*.apk
+*.aab
+*.keystore
+*.jks
+*.dex
+*.class
+*.log
+build/
+dist/
+target/
+node_modules/
