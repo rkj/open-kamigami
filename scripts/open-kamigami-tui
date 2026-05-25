@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+./gradlew -q --no-configuration-cache :desktopApp:writeSmokeCliClasspath
+CLASSPATH="$(cat "$ROOT/desktopApp/build/smokeCli/classpath.txt")"
+
+exec java -cp "$CLASSPATH" openkamigami.desktop.SmokeCliKt "$@"

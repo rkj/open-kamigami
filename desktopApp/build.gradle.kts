@@ -40,6 +40,24 @@ tasks.register<JavaExec>("smokeCli") {
     standardInput = System.`in`
 }
 
+tasks.register("writeSmokeCliClasspath") {
+    group = "application"
+    description = "Write the runtime classpath for launching the terminal smoke tester directly."
+    notCompatibleWithConfigurationCache("Classpath is resolved at execution time for the direct TUI launcher.")
+
+    dependsOn("jvmJar")
+    val outputFile = layout.buildDirectory.file("smokeCli/classpath.txt")
+    outputs.file(outputFile)
+
+    doLast {
+        val jvmCompilation = kotlin.targets.named("jvm").get().compilations.getByName("main")
+        val classpath = files(jvmCompilation.output.allOutputs, jvmCompilation.runtimeDependencyFiles).asPath
+        val file = outputFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText(classpath)
+    }
+}
+
 tasks.register<JavaExec>("rainbowTest") {
     group = "application"
     description = "Scan for all robots, connect, and rotate eye colors every two seconds."

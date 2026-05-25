@@ -48,6 +48,8 @@ fun main(args: Array<String>) {
     @Suppress("UNUSED_VARIABLE")
     val ignoredArgs = args
 
+    val terminalMode = TerminalMode()
+    terminalMode.enterRaw()
     val terminal = StdIoAnsiTerminal()
     requireRealTerminal(terminal)
     val screen = TerminalScreen(terminal)
@@ -58,15 +60,68 @@ fun main(args: Array<String>) {
         }
     } finally {
         screen.stopScreen()
+        terminalMode.restore()
     }
 }
 
 private class StdIoAnsiTerminal : ANSITerminal(System.`in`, System.out, Charset.defaultCharset()) {
     override fun findTerminalSize(): TerminalSize =
-        TerminalSize(
-            System.getenv("COLUMNS")?.toIntOrNull()?.coerceAtLeast(70) ?: 80,
-            System.getenv("LINES")?.toIntOrNull()?.coerceAtLeast(20) ?: 24,
-        )
+        currentTerminalSize()
+}
+
+private class TerminalMode {
+    private val original = runCatching { stty("-g") }.getOrNull()
+
+    fun enterRaw() {
+        runCatching { stty("raw", "-echo", "min", "1", "time", "0") }
+    }
+
+    fun restore() {
+        val saved = original
+        if (saved != null) {
+            runCatching { stty(saved) }
+        } else {
+            runCatching { stty("sane") }
+        }
+    }
+}
+
+private fun stty(vararg args: String): String {
+    val process = ProcessBuilder(listOf("stty") + args)
+        .redirectInput(ProcessBuilder.Redirect.INHERIT)
+        .redirectError(ProcessBuilder.Redirect.DISCARD)
+        .start()
+    val output = process.inputStream.bufferedReader().readText().trim()
+    process.waitFor()
+    return output
+}
+
+private fun currentTerminalSize(): TerminalSize {
+    tmuxPaneSize()?.let { return it }
+    val cols = System.getenv("COLUMNS")?.toIntOrNull()
+    val rows = System.getenv("LINES")?.toIntOrNull()
+    return TerminalSize(
+        cols?.coerceAtLeast(70) ?: 80,
+        rows?.coerceAtLeast(20) ?: 24,
+    )
+}
+
+private fun tmuxPaneSize(): TerminalSize? {
+    if (System.getenv("TMUX").isNullOrBlank()) return null
+    val output = runCatching {
+        ProcessBuilder("tmux", "display-message", "-p", "#{pane_width} #{pane_height}")
+            .redirectError(ProcessBuilder.Redirect.DISCARD)
+            .start()
+            .also { it.waitFor() }
+            .inputStream
+            .bufferedReader()
+            .readText()
+            .trim()
+    }.getOrNull() ?: return null
+    val parts = output.split(Regex("\\s+"))
+    val width = parts.getOrNull(0)?.toIntOrNull() ?: return null
+    val height = parts.getOrNull(1)?.toIntOrNull() ?: return null
+    return TerminalSize(width.coerceAtLeast(70), height.coerceAtLeast(20))
 }
 
 private fun requireRealTerminal(terminal: Terminal) {
@@ -95,6 +150,7 @@ private class KamigamiTui(
     private val multiEventJobs = mutableListOf<Job>()
     private val lock = Any()
     private var input = ""
+    private var escapeSequence = ""
     private var focusedPane = Pane.Robots
     private var robotScroll = 0
     private var commandScroll = 0
@@ -142,6 +198,9 @@ private class KamigamiTui(
         when (key.keyType) {
             KeyType.Character -> {
                 val c = key.character ?: return
+                if (handleControlCharacter(c)) {
+                    return
+                }
                 if (key.isCtrlDown && c.lowercaseChar() == 'c') {
                     running = false
                 } else {
@@ -152,14 +211,39 @@ private class KamigamiTui(
             KeyType.Enter -> submitInput()
             KeyType.Tab -> focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
             KeyType.ReverseTab -> focusedPane = Pane.entries[(focusedPane.ordinal + Pane.entries.size - 1) % Pane.entries.size]
-            KeyType.ArrowUp -> scrollFocused(-1)
-            KeyType.ArrowDown -> scrollFocused(1)
-            KeyType.PageUp -> scrollFocused(-8)
-            KeyType.PageDown -> scrollFocused(8)
-            KeyType.Escape -> focusedPane = Pane.Robots
+            KeyType.ArrowUp -> scrollFocused(1)
+            KeyType.ArrowDown -> scrollFocused(-1)
+            KeyType.PageUp -> scrollFocused(8)
+            KeyType.PageDown -> scrollFocused(-8)
+            KeyType.Escape -> escapeSequence = "\u001B"
             KeyType.EOF -> running = false
             else -> Unit
         }
+    }
+
+    private fun handleControlCharacter(c: Char): Boolean {
+        if (escapeSequence.isNotEmpty() || c == '\u001B') {
+            escapeSequence += c
+            when (escapeSequence) {
+                "\u001B[A" -> scrollFocused(1)
+                "\u001B[B" -> scrollFocused(-1)
+                "\u001B[5~" -> scrollFocused(8)
+                "\u001B[6~" -> scrollFocused(-8)
+                "\u001B[Z" -> focusedPane = Pane.entries[(focusedPane.ordinal + Pane.entries.size - 1) % Pane.entries.size]
+                "\u001B" -> return true
+                "\u001B[" -> return true
+                "\u001B[5" -> return true
+                "\u001B[6" -> return true
+                else -> Unit
+            }
+            escapeSequence = ""
+            return true
+        }
+        if (c == '\t') {
+            focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
+            return true
+        }
+        return false
     }
 
     private fun submitInput() {
@@ -422,7 +506,7 @@ private class KamigamiTui(
     private fun render() {
         synchronized(lock) {
             screen.doResizeIfNecessary()
-            val size = screen.terminalSize
+            val size = currentTerminalSize()
             val width = size.columns.coerceAtLeast(70)
             val height = size.rows.coerceAtLeast(20)
             val leftWidth = (width * 0.43).toInt().coerceIn(30, width - 25)
