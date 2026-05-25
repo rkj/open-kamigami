@@ -12,6 +12,93 @@ This repository currently contains protocol notes from observed interface behavi
 
 See [docs/protocol.md](docs/protocol.md).
 
+## Design And Roadmap
+
+See [docs/architecture.md](docs/architecture.md) for the proposed app
+architecture, platform strategy, tradeoffs, and product direction. See
+[TODO.md](TODO.md) for the phased implementation checklist and pending
+decisions.
+
+## Local Smoke Test
+
+The current app is a minimal hardware control test. It scans for robots,
+connects over BLE, writes eye-color commands, can run the rainbow/flash light
+show, and sends stop before disconnect when possible.
+
+Status: confirmed on real hardware from both Android and Linux/BlueZ desktop.
+
+### Android
+
+Build the debug APK:
+
+```sh
+./gradlew :androidApp:assembleDebug
+```
+
+Install it on a connected phone with USB debugging enabled:
+
+```sh
+adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
+```
+
+Open **Open Kamigami**, grant Bluetooth permissions, tap **Scan**, then
+**Connect + blue eyes**. The Android test app currently controls one robot and
+also exposes **Rainbow** and **Flash** buttons for that connected robot.
+
+### Linux / Steam Deck
+
+Run the desktop smoke-test app:
+
+```sh
+./gradlew :desktopApp:run
+```
+
+The desktop app talks directly to BlueZ over D-Bus. Bluetooth must be enabled
+and the current user/session must be allowed to access the system Bluetooth
+service. The desktop test app can connect the scanned robots and run the same
+rainbow/flash light show from buttons.
+
+For terminal-based testing, run:
+
+```sh
+./gradlew :desktopApp:smokeCli
+```
+
+Useful CLI commands:
+
+```text
+scan
+connect 0
+connectall 5
+color 255 0 0
+blue
+rainbow 3 2000
+flash 5 1000
+stop
+disconnect
+quit
+```
+
+When `connectall` has active robots, `color`, `blue`, `rainbow`, `flash`, and
+`stop` apply to all connected robots. Otherwise they apply to the single robot
+connected with `connect`.
+
+For a multi-robot color rotation test:
+
+```sh
+./gradlew :desktopApp:rainbowTest
+```
+
+After the rainbow rotation completes, the test flashes all connected robots
+white/off five times at one-second intervals.
+
+Optional arguments are target robot count, rainbow repeats per color, period in
+milliseconds, scan seconds, and connect attempts:
+
+```sh
+./gradlew :desktopApp:rainbowTest --args="6 3 2000 20 5"
+```
+
 ## Legal Notice
 
 This project is independent and unofficial. It is not affiliated with, endorsed by, sponsored by, or approved by Mattel, Dash Robotics, Kamigami, or any related rights holders.

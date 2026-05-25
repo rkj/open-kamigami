@@ -1,4 +1,6 @@
 .DS_Store
+.gradle/
+.gradle-home/
 *.apk
 *.aab
 *.keystore
@@ -6,6 +8,7 @@
 *.dex
 *.class
 *.log
+local.properties
 build/
 dist/
 target/

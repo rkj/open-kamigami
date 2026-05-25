@@ -1,0 +1,531 @@
+package openkamigami.desktop
+
+import com.googlecode.lanterna.SGR
+import com.googlecode.lanterna.TerminalPosition
+import com.googlecode.lanterna.TerminalSize
+import com.googlecode.lanterna.TextColor
+import com.googlecode.lanterna.input.KeyStroke
+import com.googlecode.lanterna.input.KeyType
+import com.googlecode.lanterna.screen.Screen
+import com.googlecode.lanterna.screen.TerminalScreen
+import com.googlecode.lanterna.terminal.Terminal
+import com.googlecode.lanterna.terminal.ansi.ANSITerminal
+import java.nio.charset.Charset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import openkamigami.protocol.EyeColor
+import openkamigami.protocol.KamigamiProtocol
+import openkamigami.protocol.toHexString
+import openkamigami.session.LightShowSession
+import openkamigami.session.RobotHandle
+import openkamigami.transport.BluezRobotTransport
+import openkamigami.transport.RobotAdvertisement
+
+private val commandHelp = listOf(
+    "list" to "show robots",
+    "connect <n>" to "connect one",
+    "connectall [n]" to "connect many",
+    "disconnect [n]" to "disconnect one/all",
+    "battery [n]" to "read battery",
+    "blue" to "eyes blue",
+    "color r g b" to "set RGB",
+    "rainbow [r] [ms]" to "rotate colors",
+    "flash [n] [ms]" to "white/off flash",
+    "stop" to "stop drive",
+    "quit" to "exit",
+)
+
+fun main(args: Array<String>) {
+    System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn")
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredArgs = args
+
+    val terminal = StdIoAnsiTerminal()
+    requireRealTerminal(terminal)
+    val screen = TerminalScreen(terminal)
+    screen.startScreen()
+    try {
+        runBlocking {
+            KamigamiTui(screen).run()
+        }
+    } finally {
+        screen.stopScreen()
+    }
+}
+
+private class StdIoAnsiTerminal : ANSITerminal(System.`in`, System.out, Charset.defaultCharset()) {
+    override fun findTerminalSize(): TerminalSize =
+        TerminalSize(
+            System.getenv("COLUMNS")?.toIntOrNull()?.coerceAtLeast(70) ?: 80,
+            System.getenv("LINES")?.toIntOrNull()?.coerceAtLeast(20) ?: 24,
+        )
+}
+
+private fun requireRealTerminal(terminal: Terminal) {
+    val className = terminal::class.qualifiedName.orEmpty()
+    require(!className.contains("swing", ignoreCase = true) && !className.contains("awt", ignoreCase = true)) {
+        "SmokeCli must run in the current terminal, but Lanterna selected $className"
+    }
+}
+
+private enum class Pane(val title: String) {
+    Robots("robots"),
+    Commands("commands"),
+    Bluetooth("bluetooth"),
+}
+
+private class KamigamiTui(
+    private val screen: Screen,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scanner = BluezRobotTransport()
+    private val robots = mutableListOf<RobotAdvertisement>()
+    private val connectedRobots = mutableListOf<Pair<RobotAdvertisement, BluezRobotTransport>>()
+    private val batteryLevels = mutableMapOf<String, Int?>()
+    private val commandLines = ArrayDeque<String>()
+    private val bluetoothLines = ArrayDeque<String>()
+    private val multiEventJobs = mutableListOf<Job>()
+    private val lock = Any()
+    private var input = ""
+    private var focusedPane = Pane.Robots
+    private var robotScroll = 0
+    private var commandScroll = 0
+    private var bluetoothScroll = 0
+    private var running = true
+
+    suspend fun run() {
+        appendCommand("Scanning in background. Type commands at the bottom.")
+        appendCommand("Tab changes pane. Up/Down scroll. PageUp/PageDown jump.")
+        val eventJob = scope.launch {
+            scanner.events.collect { event -> appendBluetooth("scanner: $event") }
+        }
+        val scanJob = scope.launch {
+            scanner.scan().collect { robot ->
+                synchronized(lock) {
+                    val index = robots.indexOfFirst { it.id == robot.id }
+                    if (index >= 0) {
+                        robots[index] = robot
+                    } else {
+                        robots += robot
+                        commandLines += "Found ${robot.label()}"
+                    }
+                }
+                render()
+            }
+        }
+
+        render()
+        while (running) {
+            handleKey(screen.readInput())
+            render()
+        }
+
+        scanJob.cancelAndJoin()
+        eventJob.cancelAndJoin()
+        multiEventJobs.forEach { it.cancelAndJoin() }
+        synchronized(lock) { connectedRobots.toList() }.forEach { (_, transport) ->
+            runCatching { transport.writeCommand(KamigamiProtocol.stopDrive()) }
+            runCatching { transport.disconnect() }
+        }
+        scope.cancel()
+    }
+
+    private fun handleKey(key: KeyStroke) {
+        when (key.keyType) {
+            KeyType.Character -> {
+                val c = key.character ?: return
+                if (key.isCtrlDown && c.lowercaseChar() == 'c') {
+                    running = false
+                } else {
+                    input += c
+                }
+            }
+            KeyType.Backspace -> input = input.dropLast(1)
+            KeyType.Enter -> submitInput()
+            KeyType.Tab -> focusedPane = Pane.entries[(focusedPane.ordinal + 1) % Pane.entries.size]
+            KeyType.ReverseTab -> focusedPane = Pane.entries[(focusedPane.ordinal + Pane.entries.size - 1) % Pane.entries.size]
+            KeyType.ArrowUp -> scrollFocused(-1)
+            KeyType.ArrowDown -> scrollFocused(1)
+            KeyType.PageUp -> scrollFocused(-8)
+            KeyType.PageDown -> scrollFocused(8)
+            KeyType.Escape -> focusedPane = Pane.Robots
+            KeyType.EOF -> running = false
+            else -> Unit
+        }
+    }
+
+    private fun submitInput() {
+        val line = input.trim()
+        input = ""
+        if (line.isBlank()) return
+        appendCommand("> $line")
+        handleCommand(line)
+    }
+
+    private fun handleCommand(line: String) {
+        val parts = line.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return
+        scope.launch {
+            runCatching {
+                when (parts[0].lowercase()) {
+                    "help", "h", "?" -> commandHelp.forEach { (command, description) -> appendCommand("$command  $description") }
+                    "scan", "s" -> appendCommand("Background scan is already active.")
+                    "list", "ls" -> listRobots()
+                    "connect", "c" -> connectSingle(parts)
+                    "connectall", "ca" -> connectAll(parts)
+                    "disconnect", "d" -> disconnectRobots(parts.getOrNull(1)?.toIntOrNull())
+                    "battery", "b" -> readBattery(parts)
+                    "blue" -> writeColor(EyeColor(0, 128, 255), "Wrote blue eyes")
+                    "color" -> setColor(parts)
+                    "rainbow" -> runRainbow(parts)
+                    "flash" -> runFlash(parts)
+                    "stop" -> stopRobots()
+                    "quit", "q", "exit" -> {
+                        disconnectRobots(null)
+                        running = false
+                    }
+                    else -> appendCommand("Unknown command. Type help.")
+                }
+            }.onFailure { error ->
+                appendCommand("error: ${error.message}")
+                appendBluetooth("command failed: ${error.stackTraceToString().lineSequence().firstOrNull() ?: error.message}")
+            }
+            render()
+        }
+    }
+
+    private fun listRobots() {
+        val snapshot = synchronized(lock) { robots.toList() }
+        if (snapshot.isEmpty()) {
+            appendCommand("No devices yet. Background scan is active.")
+        } else {
+            snapshot.forEachIndexed { index, robot -> appendCommand("$index: ${robot.label()}") }
+        }
+    }
+
+    private suspend fun connectSingle(parts: List<String>) {
+        val robot = synchronized(lock) { robots.getOrNull(parts.getOrNull(1)?.toIntOrNull() ?: -1) }
+            ?: error("Usage: connect <number from robots pane>")
+        if (synchronized(lock) { connectedRobots.any { it.first.id == robot.id } }) {
+            appendCommand("${robot.shortLabel()} is already connected")
+            return
+        }
+        appendCommand("Connecting ${robot.shortLabel()}")
+        val transport = BluezRobotTransport()
+        val eventJob = scope.launch {
+            transport.events.collect { event -> appendBluetooth("${robot.shortLabel()}: $event") }
+        }
+        if (connectWithRetries(robot, transport, attempts = 5)) {
+            transport.writeCommand(KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)))
+            val battery = runCatching { transport.readBatteryLevel() }.getOrNull()
+            synchronized(lock) {
+                connectedRobots += robot to transport
+                batteryLevels[robot.id.value] = battery
+                multiEventJobs += eventJob
+            }
+            appendBluetooth("wrote ${KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)).toHexString()}")
+            appendCommand("Connected ${robot.shortLabel()} battery=${battery?.let { "$it%" } ?: "unknown"}")
+        } else {
+            eventJob.cancel()
+            runCatching { transport.disconnect() }
+            appendCommand("Failed ${robot.shortLabel()}")
+        }
+    }
+
+    private suspend fun connectAll(parts: List<String>) {
+        val count = parts.getOrNull(1)?.toIntOrNull()
+        val attempts = parts.getOrNull(2)?.toIntOrNull() ?: 5
+        val pending = synchronized(lock) {
+            robots
+                .filter { robot -> connectedRobots.none { it.first.id == robot.id } }
+                .let { if (count == null) it else it.take(count) }
+        }
+        if (pending.isEmpty()) {
+            appendCommand("No pending robots.")
+            return
+        }
+        appendCommand("Connecting ${pending.size} robot(s) in parallel")
+        pending.map { robot ->
+            scope.launch {
+                val transport = BluezRobotTransport()
+                val eventJob = scope.launch {
+                    transport.events.collect { event -> appendBluetooth("${robot.shortLabel()}: $event") }
+                }
+                if (connectWithRetries(robot, transport, attempts)) {
+                    transport.writeCommand(KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)))
+                    val battery = runCatching { transport.readBatteryLevel() }.getOrNull()
+                    synchronized(lock) {
+                        connectedRobots += robot to transport
+                        batteryLevels[robot.id.value] = battery
+                        multiEventJobs += eventJob
+                    }
+                    appendCommand("Connected ${robot.shortLabel()} battery=${battery?.let { "$it%" } ?: "unknown"}")
+                } else {
+                    eventJob.cancel()
+                    runCatching { transport.disconnect() }
+                    appendCommand("Failed ${robot.shortLabel()}")
+                }
+                render()
+            }
+        }.forEach { it.join() }
+        appendCommand("Connected ${synchronized(lock) { connectedRobots.size }} robot(s)")
+    }
+
+    private suspend fun readBattery(parts: List<String>) {
+        val index = parts.getOrNull(1)?.toIntOrNull()
+        val targets = synchronized(lock) {
+            if (index == null) {
+                connectedRobots.toList()
+            } else {
+                listOfNotNull(connectedRobots.find { it.first == robots.getOrNull(index) })
+            }
+        }
+        if (targets.isEmpty()) {
+            appendCommand("No connected robot for battery read")
+            return
+        }
+        targets.forEach { (robot, transport) ->
+            val battery = runCatching { transport.readBatteryLevel() }.getOrNull()
+            synchronized(lock) { batteryLevels[robot.id.value] = battery }
+            appendCommand("${robot.shortLabel()} battery ${battery?.let { "$it%" } ?: "unknown"}")
+        }
+    }
+
+    private suspend fun setColor(parts: List<String>) {
+        val red = parts.getOrNull(1)?.toIntOrNull() ?: error("Usage: color <r> <g> <b>")
+        val green = parts.getOrNull(2)?.toIntOrNull() ?: error("Usage: color <r> <g> <b>")
+        val blue = parts.getOrNull(3)?.toIntOrNull() ?: error("Usage: color <r> <g> <b>")
+        writeColor(EyeColor(red, green, blue), "Wrote color $red,$green,$blue")
+    }
+
+    private suspend fun writeColor(color: EyeColor, doneMessage: String) {
+        val command = KamigamiProtocol.eyeColor(color)
+        activeTransports().forEach { it.writeCommand(command) }
+        appendBluetooth("wrote ${command.toHexString()}")
+        appendCommand(doneMessage)
+    }
+
+    private suspend fun runRainbow(parts: List<String>) {
+        val repeats = parts.getOrNull(1)?.toIntOrNull() ?: 3
+        val periodMs = parts.getOrNull(2)?.toLongOrNull() ?: 2_000L
+        LightShowSession(activeHandles(), ::appendBluetooth)
+            .rainbow(repeats, periodMs, reconnectAttempts = 5)
+        appendCommand("Rainbow complete")
+    }
+
+    private suspend fun runFlash(parts: List<String>) {
+        val flashes = parts.getOrNull(1)?.toIntOrNull() ?: 5
+        val intervalMs = parts.getOrNull(2)?.toLongOrNull() ?: 1_000L
+        LightShowSession(activeHandles(), ::appendBluetooth)
+            .flash(flashes, intervalMs, reconnectAttempts = 5)
+        appendCommand("Flash complete")
+    }
+
+    private suspend fun stopRobots() {
+        activeTransports().forEach { it.writeCommand(KamigamiProtocol.stopDrive()) }
+        appendBluetooth("wrote ${KamigamiProtocol.stopDrive().toHexString()}")
+        appendCommand("Wrote stop")
+    }
+
+    private suspend fun disconnectRobots(index: Int?) {
+        val targets = synchronized(lock) {
+            if (index == null) {
+                connectedRobots.toList()
+            } else {
+                listOfNotNull(connectedRobots.find { it.first == robots.getOrNull(index) })
+            }
+        }
+        targets.forEach { (robot, transport) ->
+            runCatching { transport.writeCommand(KamigamiProtocol.stopDrive()) }
+            runCatching { transport.disconnect() }
+            synchronized(lock) {
+                connectedRobots.removeAll { it.first.id == robot.id }
+                batteryLevels.remove(robot.id.value)
+            }
+        }
+        appendCommand(if (index == null) "Stopped and disconnected all" else "Disconnected ${synchronized(lock) { robots.getOrNull(index)?.shortLabel() } ?: index}")
+    }
+
+    private suspend fun connectWithRetries(
+        robot: RobotAdvertisement,
+        transport: BluezRobotTransport,
+        attempts: Int,
+    ): Boolean {
+        repeat(attempts) { attemptIndex ->
+            val attempt = attemptIndex + 1
+            runCatching {
+                transport.connect(robot.id)
+            }.onSuccess {
+                appendBluetooth("connected ${robot.shortLabel()} on attempt $attempt")
+                return true
+            }.onFailure { error ->
+                appendBluetooth("${robot.shortLabel()} connect attempt $attempt failed: ${error.message}")
+                runCatching { transport.disconnect() }
+                delay(1_000)
+            }
+        }
+        return false
+    }
+
+    private fun activeHandles(): List<RobotHandle> =
+        synchronized(lock) {
+            if (connectedRobots.isEmpty()) {
+                error("No connected robot. Run connect <n> or connectall first.")
+            }
+            connectedRobots.map { (robot, transport) -> RobotHandle(robot.id, robot.shortLabel(), transport) }
+        }
+
+    private fun activeTransports(): List<BluezRobotTransport> =
+        synchronized(lock) {
+            if (connectedRobots.isEmpty()) {
+                error("No connected robot. Run connect <n> or connectall first.")
+            }
+            connectedRobots.map { it.second }
+        }
+
+    private fun appendCommand(message: String) {
+        synchronized(lock) {
+            message.lineSequence().forEach { commandLines += it }
+            while (commandLines.size > 500) commandLines.removeFirst()
+            commandScroll = 0
+        }
+        render()
+    }
+
+    private fun appendBluetooth(message: String) {
+        synchronized(lock) {
+            message.lineSequence().forEach { bluetoothLines += it }
+            while (bluetoothLines.size > 1000) bluetoothLines.removeFirst()
+            bluetoothScroll = 0
+        }
+        render()
+    }
+
+    private fun scrollFocused(delta: Int) {
+        synchronized(lock) {
+            when (focusedPane) {
+                Pane.Robots -> robotScroll = (robotScroll + delta).coerceAtLeast(0)
+                Pane.Commands -> commandScroll = (commandScroll + delta).coerceAtLeast(0)
+                Pane.Bluetooth -> bluetoothScroll = (bluetoothScroll + delta).coerceAtLeast(0)
+            }
+        }
+    }
+
+    private fun render() {
+        synchronized(lock) {
+            screen.doResizeIfNecessary()
+            val size = screen.terminalSize
+            val width = size.columns.coerceAtLeast(70)
+            val height = size.rows.coerceAtLeast(20)
+            val leftWidth = (width * 0.43).toInt().coerceIn(30, width - 25)
+            val rightWidth = width - leftWidth - 1
+            val bodyTop = 1
+            val inputY = height - 2
+            val statusY = height - 1
+            val bodyHeight = inputY - bodyTop
+            val robotsHeight = (bodyHeight / 2).coerceAtLeast(6)
+            val commandsHeight = bodyHeight - robotsHeight
+
+            screen.clear()
+            val g = screen.newTextGraphics()
+            g.backgroundColor = TextColor.ANSI.BLACK
+            g.foregroundColor = TextColor.ANSI.WHITE
+            g.putString(0, 0, "Open Kamigami TUI".fit(width), SGR.BOLD)
+
+            drawPane(
+                x = 0,
+                y = bodyTop,
+                w = leftWidth,
+                h = robotsHeight,
+                title = "robots",
+                active = focusedPane == Pane.Robots,
+                lines = robotLines(),
+                scroll = robotScroll,
+            )
+            drawPane(
+                x = 0,
+                y = bodyTop + robotsHeight,
+                w = leftWidth,
+                h = commandsHeight,
+                title = "commands",
+                active = focusedPane == Pane.Commands,
+                lines = commandLines.toList(),
+                scroll = commandScroll,
+            )
+            drawPane(
+                x = leftWidth + 1,
+                y = bodyTop,
+                w = rightWidth,
+                h = bodyHeight,
+                title = "bluetooth",
+                active = focusedPane == Pane.Bluetooth,
+                lines = bluetoothLines.toList(),
+                scroll = bluetoothScroll,
+            )
+
+            g.foregroundColor = TextColor.ANSI.WHITE
+            g.putString(0, inputY, ("> $input").fit(width))
+            g.putString(0, statusY, "Tab pane | Up/Down scroll | PgUp/PgDn jump | commands: help, connect <n>, disconnect <n>, quit".fit(width), SGR.BOLD)
+            screen.cursorPosition = TerminalPosition((2 + input.length).coerceAtMost(width - 1), inputY)
+            screen.refresh()
+        }
+    }
+
+    private fun drawPane(
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        title: String,
+        active: Boolean,
+        lines: List<String>,
+        scroll: Int,
+    ) {
+        val g = screen.newTextGraphics()
+        val border = if (active) '#' else '-'
+        val side = if (active) '#' else '|'
+        g.foregroundColor = if (active) TextColor.ANSI.CYAN else TextColor.ANSI.WHITE
+        g.drawLine(x, y, x + w - 1, y, border)
+        g.drawLine(x, y + h - 1, x + w - 1, y + h - 1, border)
+        g.drawLine(x, y, x, y + h - 1, side)
+        g.drawLine(x + w - 1, y, x + w - 1, y + h - 1, side)
+        g.putString(x + 2, y, " $title ")
+
+        g.foregroundColor = TextColor.ANSI.WHITE
+        val contentHeight = (h - 2).coerceAtLeast(0)
+        val visible = lines.takeLast(contentHeight + scroll).dropLast(scroll)
+        repeat(contentHeight) { row ->
+            val text = visible.getOrNull(row).orEmpty().fit(w - 2)
+            g.putString(x + 1, y + 1 + row, text)
+        }
+    }
+
+    private fun robotLines(): List<String> {
+        if (robots.isEmpty()) return listOf("Scanning...")
+        return robots.mapIndexed { index, robot ->
+            val connected = connectedRobots.any { it.first.id == robot.id }
+            val battery = batteryLevels[robot.id.value]?.let { "$it%" } ?: "?"
+            val status = if (connected) "connected" else "discovered"
+            "$index ${robot.name ?: "robot"} RSSI=${robot.rssi ?: "?"} batt=$battery $status"
+        }
+    }
+}
+
+private fun String.fit(width: Int): String {
+    val clean = replace(Regex("\\p{Cntrl}"), "")
+    return if (clean.length > width) clean.take((width - 1).coerceAtLeast(0)) + "~" else clean.padEnd(width)
+}
+
+private fun RobotAdvertisement.label(): String =
+    "${name ?: "robot"} ${id.value} RSSI=${rssi ?: "?"}"
+
+private fun RobotAdvertisement.shortLabel(): String =
+    "${name ?: "robot"}:${id.value.substringAfterLast('_')}"

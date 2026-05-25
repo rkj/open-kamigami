@@ -1,0 +1,187 @@
+package openkamigami.transport
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.Context
+import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.callbackFlow
+import openkamigami.protocol.KamigamiAdvertisement
+import openkamigami.protocol.KamigamiUuids
+import java.util.UUID
+
+@SuppressLint("MissingPermission")
+class AndroidRobotTransport(
+    private val context: Context,
+) : RobotTransport {
+    private val bluetoothManager = context.getSystemService(BluetoothManager::class.java)
+    private val eventsSink = MutableSharedFlow<RobotEvent>(extraBufferCapacity = 64)
+
+    private var gatt: BluetoothGatt? = null
+    private var commandCharacteristic: BluetoothGattCharacteristic? = null
+    private var connectedRobotId: RobotId? = null
+    private var connectWaiter: CompletableDeferred<Unit>? = null
+    private var writeWaiter: CompletableDeferred<Unit>? = null
+
+    override val events: Flow<RobotEvent> = eventsSink.asSharedFlow()
+
+    override suspend fun scan(): Flow<RobotAdvertisement> = callbackFlow {
+        val scanner = bluetoothManager.adapter.bluetoothLeScanner
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val callback = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                if (result.looksLikeRobot()) {
+                    trySend(result.toAdvertisement())
+                }
+            }
+
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.filter { it.looksLikeRobot() }.forEach { trySend(it.toAdvertisement()) }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                eventsSink.tryEmit(RobotEvent.Failure("Android BLE scan failed: $errorCode"))
+                close(IllegalStateException("Android BLE scan failed: $errorCode"))
+            }
+        }
+
+        scanner.startScan(null, settings, callback)
+        eventsSink.tryEmit(RobotEvent.Log("Android scan started"))
+        awaitClose {
+            scanner.stopScan(callback)
+            eventsSink.tryEmit(RobotEvent.Log("Android scan stopped"))
+        }
+    }
+
+    override suspend fun connect(id: RobotId) {
+        disconnect()
+        val device = bluetoothManager.adapter.getRemoteDevice(id.value)
+        val waiter = CompletableDeferred<Unit>()
+        connectWaiter = waiter
+        connectedRobotId = id
+        gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+        eventsSink.tryEmit(RobotEvent.Log("Connecting to ${id.value}"))
+        waiter.await()
+    }
+
+    override suspend fun writeCommand(bytes: ByteArray) {
+        val characteristic = requireNotNull(commandCharacteristic) { "Robot command characteristic is not ready" }
+        val activeGatt = requireNotNull(gatt) { "Robot is not connected" }
+        val waiter = CompletableDeferred<Unit>()
+        writeWaiter = waiter
+        characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            activeGatt.writeCharacteristic(characteristic, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+                BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            characteristic.setValue(bytes)
+            @Suppress("DEPRECATION")
+            activeGatt.writeCharacteristic(characteristic)
+        }
+        check(accepted) { "Android rejected GATT write" }
+        waiter.await()
+    }
+
+    override suspend fun disconnect() {
+        val activeGatt = gatt
+        if (activeGatt != null && commandCharacteristic != null) {
+            runCatching { writeCommand(openkamigami.protocol.KamigamiProtocol.stopDrive()) }
+        }
+        activeGatt?.disconnect()
+        activeGatt?.close()
+        gatt = null
+        commandCharacteristic = null
+        connectedRobotId = null
+    }
+
+    private val callback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                val message = "Android GATT connection failed: status=$status"
+                eventsSink.tryEmit(RobotEvent.Failure(message))
+                connectWaiter?.completeExceptionally(IllegalStateException(message))
+                return
+            }
+            when (newState) {
+                BluetoothProfile.STATE_CONNECTED -> {
+                    eventsSink.tryEmit(RobotEvent.Connected(RobotId(gatt.device.address)))
+                    gatt.discoverServices()
+                }
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    eventsSink.tryEmit(RobotEvent.Disconnected(connectedRobotId, "Disconnected"))
+                }
+            }
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                val message = "Android service discovery failed: status=$status"
+                eventsSink.tryEmit(RobotEvent.Failure(message))
+                connectWaiter?.completeExceptionally(IllegalStateException(message))
+                return
+            }
+            val service = gatt.getService(UUID.fromString(KamigamiUuids.ROBOT_SERVICE))
+            val characteristic = service?.getCharacteristic(UUID.fromString(KamigamiUuids.COMMAND_WRITE))
+            if (characteristic == null) {
+                val message = "Robot command characteristic not found"
+                eventsSink.tryEmit(RobotEvent.Failure(message))
+                connectWaiter?.completeExceptionally(IllegalStateException(message))
+                return
+            }
+            commandCharacteristic = characteristic
+            val robotId = RobotId(gatt.device.address)
+            eventsSink.tryEmit(RobotEvent.ServicesReady(robotId))
+            connectWaiter?.complete(Unit)
+        }
+
+        override fun onCharacteristicWrite(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                eventsSink.tryEmit(RobotEvent.CommandWritten(characteristic.value ?: byteArrayOf()))
+                writeWaiter?.complete(Unit)
+            } else {
+                val message = "Android GATT write failed: status=$status"
+                eventsSink.tryEmit(RobotEvent.Failure(message))
+                writeWaiter?.completeExceptionally(IllegalStateException(message))
+            }
+        }
+    }
+
+    private fun ScanResult.toAdvertisement(): RobotAdvertisement =
+        RobotAdvertisement(
+            id = RobotId(device.address),
+            name = scanRecord?.deviceName ?: device.name,
+            rssi = rssi,
+        )
+
+    private fun ScanResult.looksLikeRobot(): Boolean {
+        val record = scanRecord ?: return false
+        val hasManufacturerData = record.getManufacturerSpecificData(KamigamiAdvertisement.MANUFACTURER_ID) != null
+        val hasRobotService = record.serviceUuids.orEmpty()
+            .any { it.uuid.toString().equals(KamigamiUuids.ROBOT_SERVICE, ignoreCase = true) }
+        val hasRobotName = (record.deviceName ?: device.name)
+            ?.contains("kamigami", ignoreCase = true) == true
+        return hasManufacturerData || hasRobotService || hasRobotName
+    }
+}
