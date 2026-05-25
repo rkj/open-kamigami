@@ -27,6 +27,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import openkamigami.protocol.EyeColor
 import openkamigami.protocol.KamigamiProtocol
@@ -78,6 +79,16 @@ private fun DesktopControlScreen() {
         robots.mapNotNull { robot ->
             val transport = robot.transport ?: return@mapNotNull null
             RobotHandle(robot.advertisement.id, robot.advertisement.shortLabel(), transport)
+        }
+
+    fun connectedRobots(): List<ConnectedDesktopRobot> =
+        robots.mapNotNull { robot ->
+            val transport = robot.transport ?: return@mapNotNull null
+            ConnectedDesktopRobot(
+                id = robot.advertisement.id.value,
+                label = robot.advertisement.shortLabel(),
+                transport = transport,
+            )
         }
 
     fun connectRobot(robot: DesktopRobot) {
@@ -133,12 +144,13 @@ private fun DesktopControlScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
-            scope.launch {
+            val connected = connectedRobots()
+            runBlocking {
                 withContext(Dispatchers.IO) {
-                    robots.mapNotNull { it.transport }.map { transport ->
+                    connected.map { robot ->
                         async {
-                            runCatching { transport.writeCommand(KamigamiProtocol.stopDrive()) }
-                            runCatching { transport.disconnect() }
+                            stopRobot(robot.transport)
+                            runCatching { robot.transport.disconnect() }
                         }
                     }.awaitAll()
                     runCatching { scanner.disconnect() }
@@ -196,18 +208,55 @@ private fun DesktopControlScreen() {
                 enabled = connectedHandles().isNotEmpty(),
                 onClick = {
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            robots.mapNotNull { it.transport }.map { transport ->
+                        val connected = connectedRobots()
+                        val results = withContext(Dispatchers.IO) {
+                            connected.map { robot ->
                                 async {
-                                    runCatching { transport.writeCommand(KamigamiProtocol.stopDrive()) }
+                                    robot.label to stopRobot(robot.transport)
                                 }
                             }.awaitAll()
                         }
-                        logs += "Stopped connected robots"
+                        results.forEach { (label, result) ->
+                            logs += if (result.isSuccess) {
+                                "Stopped $label"
+                            } else {
+                                "Stop failed for $label: ${result.exceptionOrNull()?.message}"
+                            }
+                        }
                     }
                 },
             ) {
                 Text("Stop all")
+            }
+            Button(
+                enabled = connectedHandles().isNotEmpty(),
+                onClick = {
+                    scope.launch {
+                        val connected = connectedRobots()
+                        val results = withContext(Dispatchers.IO) {
+                            connected.map { robot ->
+                                async {
+                                    stopRobot(robot.transport)
+                                    robot.label to runCatching { robot.transport.disconnect() }
+                                }
+                            }.awaitAll()
+                        }
+                        connected.forEach { robot ->
+                            updateRobot(robot.id) {
+                                it.copy(connected = false, connecting = false, batteryPercent = null, transport = null)
+                            }
+                        }
+                        results.forEach { (label, result) ->
+                            logs += if (result.isSuccess) {
+                                "Disconnected $label"
+                            } else {
+                                "Disconnect failed for $label: ${result.exceptionOrNull()?.message}"
+                            }
+                        }
+                    }
+                },
+            ) {
+                Text("Disconnect all")
             }
         }
 
@@ -222,16 +271,22 @@ private fun DesktopControlScreen() {
                         val id = robot.advertisement.id.value
                         val transport = robot.transport
                         scope.launch {
-                            withContext(Dispatchers.IO) {
+                            val result = withContext(Dispatchers.IO) {
                                 if (transport != null) {
-                                    runCatching { transport.writeCommand(KamigamiProtocol.stopDrive()) }
+                                    stopRobot(transport)
                                     runCatching { transport.disconnect() }
+                                } else {
+                                    Result.success(Unit)
                                 }
                             }
                             updateRobot(id) {
                                 it.copy(connected = false, connecting = false, batteryPercent = null, transport = null)
                             }
-                            logs += "Disconnected ${robot.advertisement.shortLabel()}"
+                            logs += if (result.isSuccess) {
+                                "Disconnected ${robot.advertisement.shortLabel()}"
+                            } else {
+                                "Disconnect failed for ${robot.advertisement.shortLabel()}: ${result.exceptionOrNull()?.message}"
+                            }
                         }
                     },
                 )
@@ -281,6 +336,12 @@ private data class DesktopRobot(
     val transport: BluezRobotTransport? = null,
 )
 
+private data class ConnectedDesktopRobot(
+    val id: String,
+    val label: String,
+    val transport: BluezRobotTransport,
+)
+
 private data class ConnectAttemptResult(
     val connected: Boolean,
     val message: String,
@@ -316,6 +377,16 @@ private suspend fun connectWithRetries(
         message = "Failed ${robot.shortLabel()} after $attempts attempts. ${messages.joinToString(" | ")}",
     )
 }
+
+private suspend fun stopRobot(transport: BluezRobotTransport): Result<Unit> =
+    runCatching {
+        repeat(3) { attempt ->
+            transport.writeCommand(KamigamiProtocol.stopDrive())
+            if (attempt < 2) {
+                delay(100)
+            }
+        }
+    }
 
 private fun RobotAdvertisement.label(): String =
     "${name ?: "robot"} ${id.value} RSSI=${rssi ?: "?"}"
