@@ -1,0 +1,5 @@
+# SDL_GameControllerDB mappings.
+#
+# Jamepad looks for this resource at startup before using SDL's built-in
+# mappings. Keep the file present so startup does not print a missing-resource
+# stack trace; project-specific mappings can be appended here as needed.

@@ -63,9 +63,9 @@ private fun DesktopControlScreen() {
     val gamepads = remember { mutableStateListOf<GamepadDevice>() }
     val gamepadInputs = remember { mutableStateMapOf<String, DriveInput>() }
     val assignments = remember { mutableStateMapOf<String, String>() }
-    val gamepadJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
     val driveLimiters = remember { mutableMapOf<String, DriveCommandLimiter>() }
     val logs = remember { mutableStateListOf("Open Kamigami desktop control") }
+    val controllerBackend = remember { createDesktopControllerBackend { logs += it } }
 
     fun upsertRobot(advertisement: RobotAdvertisement) {
         val index = robots.indexOfFirst { it.advertisement.id == advertisement.id }
@@ -144,30 +144,12 @@ private fun DesktopControlScreen() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            val discovered = withContext(Dispatchers.IO) { LinuxJoystickGamepads.discover() }
+            val discovered = controllerBackend.discover()
             gamepads.clear()
             gamepads += discovered
 
-            discovered.forEach { device ->
-                if (gamepadJobs[device.id.value] == null) {
-                    logs += "Controller ${device.name} at ${device.path}"
-                    gamepadJobs[device.id.value] = launch(Dispatchers.IO) {
-                        runCatching {
-                            LinuxJoystickGamepads.read(device) { state ->
-                                scope.launch {
-                                    gamepadInputs[state.device.id.value] = state.input
-                                }
-                            }
-                        }.onFailure { error ->
-                            scope.launch { logs += "Controller ${device.name} stopped: ${error.message}" }
-                        }
-                    }
-                }
-            }
-
             val activeIds = discovered.map { it.id.value }.toSet()
-            gamepadJobs.keys.filter { it !in activeIds }.forEach { id ->
-                gamepadJobs.remove(id)?.cancel()
+            gamepadInputs.keys.filter { it !in activeIds }.forEach { id ->
                 gamepadInputs.remove(id)
                 assignments.keys.filter { assignments[it] == id }.forEach { assignments.remove(it) }
             }
@@ -189,6 +171,10 @@ private fun DesktopControlScreen() {
     LaunchedEffect(Unit) {
         while (true) {
             val now = System.currentTimeMillis()
+            val controllerStates = controllerBackend.poll()
+            controllerStates.forEach { state ->
+                gamepadInputs[state.device.id.value] = state.input
+            }
             val assignmentSnapshot = assignments.toMap()
             val inputSnapshot = gamepadInputs.toMap()
             val writes = connectedRobots().mapNotNull { robot ->
@@ -241,7 +227,7 @@ private fun DesktopControlScreen() {
                     runCatching { scanner.disconnect() }
                 }
             }
-            gamepadJobs.values.forEach { it.cancel() }
+            controllerBackend.close()
         }
     }
 
@@ -389,11 +375,11 @@ private fun DesktopControlScreen() {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Controllers")
             if (gamepads.isEmpty()) {
-                Text("No /dev/input/js* controllers found")
+                Text("No SDL controllers found")
             } else {
                 gamepads.forEach { controller ->
                     val input = gamepadInputs[controller.id.value] ?: DriveInput(0f, 0f)
-                    Text("${controller.name} ${controller.path} forward=${input.forward.format2()} turn=${input.turn.format2()}")
+                    Text("${controller.name} (${controller.backend}) forward=${input.forward.format2()} turn=${input.turn.format2()}")
                 }
             }
         }
@@ -547,5 +533,5 @@ private fun RobotAdvertisement.label(): String =
 private fun RobotAdvertisement.shortLabel(): String =
     "${name ?: "robot"}:${id.value.substringAfterLast('_')}"
 
-private fun Float.format2(): String =
+internal fun Float.format2(): String =
     "%+.2f".format(this)

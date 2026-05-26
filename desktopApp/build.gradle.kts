@@ -13,6 +13,7 @@ kotlin {
             implementation(compose.desktop.currentOs)
             implementation(compose.material3)
             implementation("com.googlecode.lanterna:lanterna:3.1.2")
+            implementation("com.badlogicgames.jamepad:jamepad:2.30.0.0")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
             implementation("org.slf4j:slf4j-simple:2.0.17")
         }
@@ -27,6 +28,10 @@ compose.desktop {
             packageVersion = "0.1.0"
         }
     }
+}
+
+tasks.withType<JavaExec>().configureEach {
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 
 tasks.register<JavaExec>("smokeCli") {
@@ -62,6 +67,16 @@ tasks.register<JavaExec>("rainbowTest") {
     group = "application"
     description = "Scan for all robots, connect, and rotate eye colors every two seconds."
     mainClass.set("openkamigami.desktop.RainbowTestKt")
+
+    dependsOn("jvmJar")
+    val jvmCompilation = kotlin.targets.named("jvm").get().compilations.getByName("main")
+    classpath = files(jvmCompilation.output.allOutputs, jvmCompilation.runtimeDependencyFiles)
+}
+
+tasks.register<JavaExec>("controllerProbe") {
+    group = "application"
+    description = "List SDL-normalized controllers and print left-stick drive input."
+    mainClass.set("openkamigami.desktop.ControllerProbeKt")
 
     dependsOn("jvmJar")
     val jvmCompilation = kotlin.targets.named("jvm").get().compilations.getByName("main")

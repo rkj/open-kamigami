@@ -90,13 +90,16 @@ as decisions instead of silently baking them into code.
 - [ ] Build desktop drive screen using keyboard input.
 - [ ] Add dev-only desktop debug screen with safe preset commands and guarded
   hex writes.
-- [x] Add generic gamepad input adapter.
+- [x] Add SDL GameController input adapter.
 - [x] Add controller-to-robot assignment model.
 - [x] Add desktop UI for assigning controllers to robots.
 - [ ] Support two active robot sessions with independent stop behavior.
 - [ ] Package local Linux build for Steam Deck testing.
 - [ ] Test in desktop mode.
 - [ ] Test launch from Steam with controller mapping.
+- [ ] Add true Steam Input backend for Steam action sets, Deck controls, and
+  Steam Controller-specific features if SDL virtual controller behavior is not
+  enough.
 - [x] Test simultaneous color writes to multiple robots from desktop.
 - [ ] Stabilize stale BlueZ device handling when scanned devices disappear
   before connect.
