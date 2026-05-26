@@ -117,6 +117,14 @@ private fun DesktopControlScreen() {
         }
     }
 
+    fun autoAssignController(robotId: String) {
+        if (assignments.containsKey(robotId)) return
+        val assignedControllerIds = assignments.values.toSet()
+        val controller = gamepads.firstOrNull { it.id.value !in assignedControllerIds } ?: return
+        assignments[robotId] = controller.id.value
+        logs += "Assigned ${controller.name} to ${robotId.substringAfterLast('_')}"
+    }
+
     fun connectRobot(robot: DesktopRobot) {
         val id = robot.advertisement.id.value
         scope.launch {
@@ -135,6 +143,7 @@ private fun DesktopControlScreen() {
                         transport = transport,
                     )
                 }
+                autoAssignController(id)
             } else {
                 withContext(Dispatchers.IO) { runCatching { transport.disconnect() } }
                 updateRobot(id) { it.copy(connecting = false, transport = null) }
@@ -276,6 +285,7 @@ private fun DesktopControlScreen() {
                                         transport = connectedResult.transport,
                                     )
                                 }
+                                autoAssignController(id)
                             } else {
                                 withContext(Dispatchers.IO) { runCatching { connectedResult.transport.disconnect() } }
                                 updateRobot(id) { it.copy(connecting = false, transport = null) }
