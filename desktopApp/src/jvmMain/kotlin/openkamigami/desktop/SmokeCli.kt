@@ -12,10 +12,13 @@ import com.googlecode.lanterna.screen.Screen.RefreshType
 import com.googlecode.lanterna.terminal.Terminal
 import com.googlecode.lanterna.terminal.ansi.ANSITerminal
 import java.nio.charset.Charset
+import kotlinx.coroutines.async
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -338,8 +341,8 @@ private class KamigamiTui(
                     else -> appendCommand("Unknown command. Type help.")
                 }
             }.onFailure { error ->
-                appendCommand("error: ${error.message}")
-                appendBluetooth("command failed: ${error.stackTraceToString().lineSequence().firstOrNull() ?: error.message}")
+                appendCommand("error: ${error.shortMessage()}")
+                appendBluetooth("command failed: ${error.shortMessage()}")
             }
             render()
         }
@@ -367,7 +370,12 @@ private class KamigamiTui(
             transport.events.collect { event -> appendBluetooth("${robot.shortLabel()}: $event") }
         }
         if (connectWithRetries(robot, transport, attempts = 5)) {
-            transport.writeCommand(KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)))
+            if (!writeInitialColor(robot, transport)) {
+                eventJob.cancel()
+                runCatching { transport.disconnect() }
+                appendCommand("Failed ${robot.shortLabel()}: not connected")
+                return
+            }
             val battery = runCatching { transport.readBatteryLevel() }.getOrNull()
             synchronized(lock) {
                 connectedRobots += robot to transport
@@ -396,14 +404,32 @@ private class KamigamiTui(
             return
         }
         appendCommand("Connecting ${pending.size} robot(s) in parallel")
-        pending.map { robot ->
-            scope.launch {
+        val connectedCount = coroutineScope {
+            pending.map { robot ->
+                async {
+                    connectForBatch(robot, attempts)
+                }
+            }.awaitAll().count { it }
+        }
+        appendCommand("Connected $connectedCount/${pending.size} attempted robot(s); ${synchronized(lock) { connectedRobots.size }} total connected")
+    }
+
+    private suspend fun connectForBatch(
+        robot: RobotAdvertisement,
+        attempts: Int,
+    ): Boolean {
+        return runCatching {
                 val transport = BluezRobotTransport()
                 val eventJob = scope.launch {
                     transport.events.collect { event -> appendBluetooth("${robot.shortLabel()}: $event") }
                 }
-                if (connectWithRetries(robot, transport, attempts)) {
-                    transport.writeCommand(KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)))
+                val connected = if (connectWithRetries(robot, transport, attempts)) {
+                    if (!writeInitialColor(robot, transport)) {
+                        eventJob.cancel()
+                        runCatching { transport.disconnect() }
+                        appendCommand("Failed ${robot.shortLabel()}: not connected")
+                        return@runCatching false
+                    }
                     val battery = runCatching { transport.readBatteryLevel() }.getOrNull()
                     synchronized(lock) {
                         connectedRobots += robot to transport
@@ -411,15 +437,34 @@ private class KamigamiTui(
                         multiEventJobs += eventJob
                     }
                     appendCommand("Connected ${robot.shortLabel()} battery=${battery?.let { "$it%" } ?: "unknown"}")
+                    true
                 } else {
                     eventJob.cancel()
                     runCatching { transport.disconnect() }
                     appendCommand("Failed ${robot.shortLabel()}")
+                    false
                 }
                 render()
+                connected
+            }.getOrElse { error ->
+                appendCommand("Failed ${robot.shortLabel()}: ${error.shortMessage()}")
+                appendBluetooth("${robot.shortLabel()} connect failed: ${error.shortMessage()}")
+                false
             }
-        }.forEach { it.join() }
-        appendCommand("Connected ${synchronized(lock) { connectedRobots.size }} robot(s)")
+    }
+
+    private suspend fun writeInitialColor(
+        robot: RobotAdvertisement,
+        transport: BluezRobotTransport,
+    ): Boolean {
+        val command = KamigamiProtocol.eyeColor(EyeColor(0, 128, 255))
+        return runCatching {
+            transport.writeCommand(command)
+        }.onSuccess {
+            appendBluetooth("${robot.shortLabel()} wrote ${command.toHexString()}")
+        }.onFailure { error ->
+            appendBluetooth("${robot.shortLabel()} initial write failed: ${error.shortMessage()}")
+        }.isSuccess
     }
 
     private suspend fun readBattery(parts: List<String>) {
@@ -451,7 +496,13 @@ private class KamigamiTui(
 
     private suspend fun writeColor(color: EyeColor, doneMessage: String) {
         val command = KamigamiProtocol.eyeColor(color)
-        activeTransports().forEach { it.writeCommand(command) }
+        activeHandles().forEach { handle ->
+            runCatching {
+                handle.transport.writeCommand(command)
+            }.onFailure { error ->
+                appendBluetooth("${handle.label} write failed: ${error.shortMessage()}")
+            }
+        }
         appendBluetooth("wrote ${command.toHexString()}")
         appendCommand(doneMessage)
     }
@@ -473,8 +524,15 @@ private class KamigamiTui(
     }
 
     private suspend fun stopRobots() {
-        activeTransports().forEach { it.writeCommand(KamigamiProtocol.stopDrive()) }
-        appendBluetooth("wrote ${KamigamiProtocol.stopDrive().toHexString()}")
+        val command = KamigamiProtocol.stopDrive()
+        activeHandles().forEach { handle ->
+            runCatching {
+                handle.transport.writeCommand(command)
+            }.onFailure { error ->
+                appendBluetooth("${handle.label} stop failed: ${error.shortMessage()}")
+            }
+        }
+        appendBluetooth("wrote ${command.toHexString()}")
         appendCommand("Wrote stop")
     }
 
@@ -687,3 +745,6 @@ private fun RobotAdvertisement.label(): String =
 
 private fun RobotAdvertisement.shortLabel(): String =
     "${name ?: "robot"}:${id.value.substringAfterLast('_')}"
+
+private fun Throwable.shortMessage(): String =
+    message?.takeIf { it.isNotBlank() } ?: this::class.simpleName ?: "unknown error"
