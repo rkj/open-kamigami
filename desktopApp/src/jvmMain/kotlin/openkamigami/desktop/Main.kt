@@ -32,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
+import java.io.File
+import java.util.Properties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -74,6 +76,7 @@ private fun DesktopControlScreen() {
     val assignments = remember { mutableStateMapOf<String, String>() }
     val driveLimiters = remember { mutableMapOf<String, DriveCommandLimiter>() }
     val logs = remember { mutableStateListOf("Open Kamigami desktop control") }
+    val assignmentStore = remember { ControllerAssignmentStore() }
     val controllerBackend = remember { createDesktopControllerBackend { logs += it } }
 
     fun upsertRobot(advertisement: RobotAdvertisement) {
@@ -111,17 +114,27 @@ private fun DesktopControlScreen() {
     fun setController(robotId: String, controllerId: String?) {
         if (controllerId == null) {
             assignments.remove(robotId)
+            assignmentStore.clear(robotId)
             driveLimiters[robotId]?.forceStopPacket(System.currentTimeMillis())
         } else {
             assignments[robotId] = controllerId
+            assignmentStore.save(robotId, controllerId)
         }
     }
 
     fun autoAssignController(robotId: String) {
         if (assignments.containsKey(robotId)) return
+        val storedController = assignmentStore.load(robotId)
+            ?.let { controllerId -> gamepads.firstOrNull { it.id.value == controllerId } }
+        if (storedController != null) {
+            assignments[robotId] = storedController.id.value
+            logs += "Restored ${storedController.name} for ${robotId.substringAfterLast('_')}"
+            return
+        }
         val assignedControllerIds = assignments.values.toSet()
         val controller = gamepads.firstOrNull { it.id.value !in assignedControllerIds } ?: return
         assignments[robotId] = controller.id.value
+        assignmentStore.save(robotId, controller.id.value)
         logs += "Assigned ${controller.name} to ${robotId.substringAfterLast('_')}"
     }
 
@@ -538,6 +551,43 @@ private data class ConnectAttemptResult(
     val connected: Boolean,
     val message: String,
 )
+
+private class ControllerAssignmentStore {
+    private val file = File(
+        System.getProperty("user.home"),
+        ".config/open-kamigami/controller-assignments.properties",
+    )
+
+    fun load(robotId: String): String? =
+        properties().getProperty(robotId)
+
+    fun save(robotId: String, controllerId: String) {
+        val properties = properties()
+        properties.setProperty(robotId, controllerId)
+        store(properties)
+    }
+
+    fun clear(robotId: String) {
+        val properties = properties()
+        properties.remove(robotId)
+        store(properties)
+    }
+
+    private fun properties(): Properties {
+        val properties = Properties()
+        if (file.exists()) {
+            file.inputStream().use(properties::load)
+        }
+        return properties
+    }
+
+    private fun store(properties: Properties) {
+        file.parentFile.mkdirs()
+        file.outputStream().use { output ->
+            properties.store(output, "Open Kamigami controller assignments")
+        }
+    }
+}
 
 private suspend fun connectWithRetries(
     robot: RobotAdvertisement,

@@ -50,7 +50,7 @@ also exposes **Rainbow** and **Flash** buttons for that connected robot.
 Run the desktop smoke-test app:
 
 ```sh
-./gradlew :desktopApp:run
+./run.sh
 ```
 
 The desktop app talks directly to BlueZ over D-Bus. Bluetooth must be enabled
@@ -58,10 +58,21 @@ and the current user/session must be allowed to access the system Bluetooth
 service. The desktop test app can connect the scanned robots and run the same
 rainbow/flash light show from buttons.
 
-For terminal-based testing, run:
+Controller assignments are saved by robot Bluetooth ID in
+`~/.config/open-kamigami/controller-assignments.properties`. The desktop app
+restores matching assignments on reconnect and otherwise assigns the first free
+controller when a robot connects.
+
+For controller input testing, run:
 
 ```sh
-./gradlew :desktopApp:smokeCli
+scripts/controller-probe 5
+```
+
+For terminal-based robot testing, run:
+
+```sh
+scripts/open-kamigami-tui
 ```
 
 Useful CLI commands:
