@@ -9,16 +9,25 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -99,20 +108,12 @@ private fun DesktopControlScreen() {
             )
         }
 
-    fun controllerLabel(controllerId: String?): String =
-        controllerId
-            ?.let { id -> gamepads.find { it.id.value == id }?.name ?: id.substringAfterLast('/') }
-            ?: "unassigned"
-
-    fun cycleController(robotId: String) {
-        val options = listOf<String?>(null) + gamepads.map { it.id.value }
-        val current = assignments[robotId]
-        val currentIndex = options.indexOf(current).takeIf { it >= 0 } ?: 0
-        val next = options[(currentIndex + 1) % options.size]
-        if (next == null) {
+    fun setController(robotId: String, controllerId: String?) {
+        if (controllerId == null) {
             assignments.remove(robotId)
+            driveLimiters[robotId]?.forceStopPacket(System.currentTimeMillis())
         } else {
-            assignments[robotId] = next
+            assignments[robotId] = controllerId
         }
     }
 
@@ -391,7 +392,8 @@ private fun DesktopControlScreen() {
                 RobotRow(
                     index = index,
                     robot = robot,
-                    controllerName = controllerLabel(assignments[robotId]),
+                    controllers = gamepads.toList(),
+                    selectedControllerId = assignments[robotId],
                     onConnect = { connectRobot(robot) },
                     onDisconnect = {
                         val id = robotId
@@ -415,7 +417,7 @@ private fun DesktopControlScreen() {
                             }
                         }
                     },
-                    onCycleController = { cycleController(robotId) },
+                    onControllerSelected = { controllerId -> setController(robotId, controllerId) },
                 )
             }
         }
@@ -429,15 +431,22 @@ private fun DesktopControlScreen() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RobotRow(
     index: Int,
     robot: DesktopRobot,
-    controllerName: String,
+    controllers: List<GamepadDevice>,
+    selectedControllerId: String?,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
-    onCycleController: () -> Unit,
+    onControllerSelected: (String?) -> Unit,
 ) {
+    var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = selectedControllerId
+        ?.let { id -> controllers.find { it.id.value == id }?.name ?: id.substringAfterLast('/') }
+        ?: "Unassigned"
+
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "$index ${robot.advertisement.name ?: "robot"} RSSI=${robot.advertisement.rssi ?: "?"} " +
@@ -454,8 +463,42 @@ private fun RobotRow(
         Button(enabled = robot.connected, onClick = onDisconnect) {
             Text("Disconnect")
         }
-        Button(enabled = robot.connected, onClick = onCycleController) {
-            Text("Controller: $controllerName")
+        ExposedDropdownMenuBox(
+            expanded = expanded,
+            onExpandedChange = { if (robot.connected) expanded = it },
+        ) {
+            OutlinedTextField(
+                value = selectedLabel,
+                onValueChange = {},
+                readOnly = true,
+                enabled = robot.connected,
+                label = { Text("Controller") },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                modifier = Modifier
+                    .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = robot.connected)
+                    .fillMaxWidth(0.28f),
+            )
+            ExposedDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Unassigned") },
+                    onClick = {
+                        onControllerSelected(null)
+                        expanded = false
+                    },
+                )
+                controllers.forEach { controller ->
+                    DropdownMenuItem(
+                        text = { Text("${controller.name} (${controller.backend})") },
+                        onClick = {
+                            onControllerSelected(controller.id.value)
+                            expanded = false
+                        },
+                    )
+                }
+            }
         }
     }
 }
