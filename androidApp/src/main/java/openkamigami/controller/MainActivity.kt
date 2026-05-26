@@ -3,8 +3,15 @@ package openkamigami.controller
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.os.Build
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
@@ -17,6 +24,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import openkamigami.control.DriveCommandLimiter
+import openkamigami.control.DriveInput
 import openkamigami.protocol.EyeColor
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.toHexString
@@ -32,6 +41,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private lateinit var logView: TextView
     private var discovered: RobotAdvertisement? = null
     private var eventJob: Job? = null
+    private val driveLimiter = DriveCommandLimiter()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -45,10 +55,49 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     override fun onDestroy() {
+        sendStopDrive()
         launch { session.stopAndDisconnect() }
         eventJob?.cancel()
         cancel()
         super.onDestroy()
+    }
+
+    override fun onPause() {
+        sendStopDrive()
+        super.onPause()
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.action == MotionEvent.ACTION_MOVE &&
+            event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
+        ) {
+            sendDriveInput(
+                DriveInput(
+                    forward = -event.centeredAxis(MotionEvent.AXIS_Y),
+                    turn = event.centeredAxis(MotionEvent.AXIS_X),
+                ),
+            )
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_GAMEPAD != InputDevice.SOURCE_GAMEPAD &&
+            event.source and InputDevice.SOURCE_DPAD != InputDevice.SOURCE_DPAD
+        ) {
+            return super.dispatchKeyEvent(event)
+        }
+        val pressed = event.action == KeyEvent.ACTION_DOWN
+        val input = when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP -> DriveInput(if (pressed) 1f else 0f, 0f)
+            KeyEvent.KEYCODE_DPAD_DOWN -> DriveInput(if (pressed) -1f else 0f, 0f)
+            KeyEvent.KEYCODE_DPAD_LEFT -> DriveInput(0f, if (pressed) -1f else 0f)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> DriveInput(0f, if (pressed) 1f else 0f)
+            else -> return super.dispatchKeyEvent(event)
+        }
+        sendDriveInput(input)
+        return true
     }
 
     private fun buildView(): LinearLayout {
@@ -76,6 +125,17 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
             text = "Flash"
             setOnClickListener { runFlash() }
         }
+        val drivePad = DrivePadView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                360,
+            )
+            onInput = ::sendDriveInput
+        }
+        val driveHint = TextView(this).apply {
+            text = "Drive: touch pad or connected Android gamepad left stick"
+            textSize = 14f
+        }
         logView = TextView(this).apply {
             text = "Open Kamigami Android smoke test\n"
             textSize = 14f
@@ -92,6 +152,8 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         root.addView(connect)
         root.addView(rainbow)
         root.addView(flash)
+        root.addView(driveHint)
+        root.addView(drivePad)
         root.addView(stop)
         root.addView(scroll)
         return root
@@ -178,6 +240,26 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         }
     }
 
+    private fun sendDriveInput(input: DriveInput) {
+        val packet = driveLimiter.nextPacket(input, System.currentTimeMillis()) ?: return
+        launch {
+            runCatching {
+                transport.writeCommand(packet)
+            }.onFailure {
+                appendLog("Drive failed: ${it.message}")
+            }
+        }
+    }
+
+    private fun sendStopDrive() {
+        val packet = driveLimiter.forceStopPacket(System.currentTimeMillis())
+        launch {
+            runCatching {
+                transport.writeCommand(packet)
+            }
+        }
+    }
+
     private fun RobotAdvertisement.handle(): RobotHandle =
         RobotHandle(id, "${name ?: "robot"}:${id.value.substringAfterLast(':')}", transport)
 
@@ -185,5 +267,61 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         runOnUiThread {
             logView.append("$message\n")
         }
+    }
+
+    private fun MotionEvent.centeredAxis(axis: Int): Float {
+        val range = device?.getMotionRange(axis, source)
+        val value = getAxisValue(axis)
+        return if (range != null && kotlin.math.abs(value) <= range.flat) 0f else value.coerceIn(-1f, 1f)
+    }
+}
+
+private class DrivePadView(context: android.content.Context) : View(context) {
+    var onInput: (DriveInput) -> Unit = {}
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var knobX = 0f
+    private var knobY = 0f
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val centerX = width / 2f
+        val centerY = height / 2f
+        val radius = kotlin.math.min(width, height) * 0.35f
+        if (knobX == 0f && knobY == 0f) {
+            knobX = centerX
+            knobY = centerY
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(32, 36, 42)
+        canvas.drawCircle(centerX, centerY, radius, paint)
+        paint.color = Color.rgb(0, 128, 255)
+        canvas.drawCircle(knobX, knobY, radius * 0.24f, paint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val centerX = width / 2f
+        val centerY = height / 2f
+        val radius = kotlin.math.min(width, height) * 0.35f
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_MOVE,
+            -> {
+                val dx = ((event.x - centerX) / radius).coerceIn(-1f, 1f)
+                val dy = ((event.y - centerY) / radius).coerceIn(-1f, 1f)
+                knobX = centerX + dx * radius
+                knobY = centerY + dy * radius
+                onInput(DriveInput(forward = -dy, turn = dx))
+                invalidate()
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL,
+            -> {
+                knobX = centerX
+                knobY = centerY
+                onInput(DriveInput(0f, 0f))
+                invalidate()
+            }
+        }
+        return true
     }
 }

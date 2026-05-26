@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +30,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import openkamigami.control.DriveCommandLimiter
+import openkamigami.control.DriveInput
 import openkamigami.protocol.EyeColor
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.session.LightShowSession
@@ -57,6 +60,11 @@ private fun DesktopControlScreen() {
     val scope = rememberCoroutineScope()
     val scanner = remember { BluezRobotTransport() }
     val robots = remember { mutableStateListOf<DesktopRobot>() }
+    val gamepads = remember { mutableStateListOf<GamepadDevice>() }
+    val gamepadInputs = remember { mutableStateMapOf<String, DriveInput>() }
+    val assignments = remember { mutableStateMapOf<String, String>() }
+    val gamepadJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
+    val driveLimiters = remember { mutableMapOf<String, DriveCommandLimiter>() }
     val logs = remember { mutableStateListOf("Open Kamigami desktop control") }
 
     fun upsertRobot(advertisement: RobotAdvertisement) {
@@ -91,6 +99,23 @@ private fun DesktopControlScreen() {
             )
         }
 
+    fun controllerLabel(controllerId: String?): String =
+        controllerId
+            ?.let { id -> gamepads.find { it.id.value == id }?.name ?: id.substringAfterLast('/') }
+            ?: "unassigned"
+
+    fun cycleController(robotId: String) {
+        val options = listOf<String?>(null) + gamepads.map { it.id.value }
+        val current = assignments[robotId]
+        val currentIndex = options.indexOf(current).takeIf { it >= 0 } ?: 0
+        val next = options[(currentIndex + 1) % options.size]
+        if (next == null) {
+            assignments.remove(robotId)
+        } else {
+            assignments[robotId] = next
+        }
+    }
+
     fun connectRobot(robot: DesktopRobot) {
         val id = robot.advertisement.id.value
         scope.launch {
@@ -118,6 +143,39 @@ private fun DesktopControlScreen() {
     }
 
     LaunchedEffect(Unit) {
+        while (true) {
+            val discovered = withContext(Dispatchers.IO) { LinuxJoystickGamepads.discover() }
+            gamepads.clear()
+            gamepads += discovered
+
+            discovered.forEach { device ->
+                if (gamepadJobs[device.id.value] == null) {
+                    logs += "Controller ${device.name} at ${device.path}"
+                    gamepadJobs[device.id.value] = launch(Dispatchers.IO) {
+                        runCatching {
+                            LinuxJoystickGamepads.read(device) { state ->
+                                scope.launch {
+                                    gamepadInputs[state.device.id.value] = state.input
+                                }
+                            }
+                        }.onFailure { error ->
+                            scope.launch { logs += "Controller ${device.name} stopped: ${error.message}" }
+                        }
+                    }
+                }
+            }
+
+            val activeIds = discovered.map { it.id.value }.toSet()
+            gamepadJobs.keys.filter { it !in activeIds }.forEach { id ->
+                gamepadJobs.remove(id)?.cancel()
+                gamepadInputs.remove(id)
+                assignments.keys.filter { assignments[it] == id }.forEach { assignments.remove(it) }
+            }
+            delay(2_000)
+        }
+    }
+
+    LaunchedEffect(Unit) {
         launch(Dispatchers.IO) {
             scanner.scan().collect { advertisement ->
                 scope.launch {
@@ -125,6 +183,33 @@ private fun DesktopControlScreen() {
                     logs += "Found ${advertisement.label()}"
                 }
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val assignmentSnapshot = assignments.toMap()
+            val inputSnapshot = gamepadInputs.toMap()
+            val writes = connectedRobots().mapNotNull { robot ->
+                val assignedController = assignmentSnapshot[robot.id]
+                val input = assignedController?.let { inputSnapshot[it] } ?: DriveInput(0f, 0f)
+                val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }.nextPacket(input, now)
+                packet?.let { robot to it }
+            }
+            if (writes.isNotEmpty()) {
+                val results = withContext(Dispatchers.IO) {
+                    writes.map { (robot, packet) ->
+                        async {
+                            robot.label to runCatching { robot.transport.writeCommand(packet) }
+                        }
+                    }.awaitAll()
+                }
+                results.forEach { (label, result) ->
+                    result.onFailure { error -> logs += "Drive failed for $label: ${error.message}" }
+                }
+            }
+            delay(40)
         }
     }
 
@@ -156,6 +241,7 @@ private fun DesktopControlScreen() {
                     runCatching { scanner.disconnect() }
                 }
             }
+            gamepadJobs.values.forEach { it.cancel() }
         }
     }
 
@@ -301,14 +387,28 @@ private fun DesktopControlScreen() {
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Controllers")
+            if (gamepads.isEmpty()) {
+                Text("No /dev/input/js* controllers found")
+            } else {
+                gamepads.forEach { controller ->
+                    val input = gamepadInputs[controller.id.value] ?: DriveInput(0f, 0f)
+                    Text("${controller.name} ${controller.path} forward=${input.forward.format2()} turn=${input.turn.format2()}")
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Robots scanning in background")
             robots.forEachIndexed { index, robot ->
+                val robotId = robot.advertisement.id.value
                 RobotRow(
                     index = index,
                     robot = robot,
+                    controllerName = controllerLabel(assignments[robotId]),
                     onConnect = { connectRobot(robot) },
                     onDisconnect = {
-                        val id = robot.advertisement.id.value
+                        val id = robotId
                         val transport = robot.transport
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
@@ -329,6 +429,7 @@ private fun DesktopControlScreen() {
                             }
                         }
                     },
+                    onCycleController = { cycleController(robotId) },
                 )
             }
         }
@@ -346,8 +447,10 @@ private fun DesktopControlScreen() {
 private fun RobotRow(
     index: Int,
     robot: DesktopRobot,
+    controllerName: String,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onCycleController: () -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -364,6 +467,9 @@ private fun RobotRow(
         }
         Button(enabled = robot.connected, onClick = onDisconnect) {
             Text("Disconnect")
+        }
+        Button(enabled = robot.connected, onClick = onCycleController) {
+            Text("Controller: $controllerName")
         }
     }
 }
@@ -440,3 +546,6 @@ private fun RobotAdvertisement.label(): String =
 
 private fun RobotAdvertisement.shortLabel(): String =
     "${name ?: "robot"}:${id.value.substringAfterLast('_')}"
+
+private fun Float.format2(): String =
+    "%+.2f".format(this)

@@ -36,10 +36,10 @@ as decisions instead of silently baking them into code.
 - [ ] Define full robot connection/session states.
 - [x] Model initial smoke-test session.
 - [x] Define platform-neutral `RobotTransport`.
-- [ ] Define platform-neutral controller IDs and controller-to-robot
+- [x] Define platform-neutral controller IDs and controller-to-robot
   assignments.
 - [ ] Add fake in-memory transport for tests and UI development.
-- [ ] Add command scheduler with rate limiting and stop-on-idle behavior.
+- [x] Add command scheduler with rate limiting and stop-on-idle behavior.
 
 ## Phase 2: Dual Hardware Smoke Test
 
@@ -77,7 +77,7 @@ as decisions instead of silently baking them into code.
 - [ ] Add dev-only debug screen with safe preset commands and guarded hex
   writes.
 - [ ] Build robot browser screen.
-- [ ] Build drive screen with touch input and stop button.
+- [x] Build drive screen with touch input and stop button.
 - [ ] Build eye color controls.
 - [ ] Show battery and connection status.
 - [ ] Send stop packets on input release, pause, disconnect, and app close.
@@ -90,9 +90,9 @@ as decisions instead of silently baking them into code.
 - [ ] Build desktop drive screen using keyboard input.
 - [ ] Add dev-only desktop debug screen with safe preset commands and guarded
   hex writes.
-- [ ] Add generic gamepad input adapter.
-- [ ] Add controller-to-robot assignment model.
-- [ ] Add desktop UI for assigning controllers to robots.
+- [x] Add generic gamepad input adapter.
+- [x] Add controller-to-robot assignment model.
+- [x] Add desktop UI for assigning controllers to robots.
 - [ ] Support two active robot sessions with independent stop behavior.
 - [ ] Package local Linux build for Steam Deck testing.
 - [ ] Test in desktop mode.
