@@ -1,10 +1,15 @@
 package openkamigami.transport
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import openkamigami.protocol.KamigamiAdvertisement
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.KamigamiUuids
@@ -22,10 +27,13 @@ class BluezRobotTransport : RobotTransport {
     private val eventsSink = MutableSharedFlow<RobotEvent>(extraBufferCapacity = 64)
     private val connection: DBusConnection = DBusConnectionBuilder.forSystemBus().build()
     private val objectManager: ObjectManager = connection.getRemoteObject(BLUEZ, "/", ObjectManager::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var adapterPath: String? = null
     private var connectedDevicePath: String? = null
     private var commandCharacteristicPath: String? = null
+    private var notifyCharacteristicPath: String? = null
+    private var notificationJob: Job? = null
 
     override val events: Flow<RobotEvent> = eventsSink.asSharedFlow()
 
@@ -65,6 +73,7 @@ class BluezRobotTransport : RobotTransport {
         val characteristic = waitForCommandCharacteristic(id.value)
             ?: error("Robot command characteristic not found under ${id.value}")
         commandCharacteristicPath = characteristic
+        startNotifications(id.value)
         eventsSink.tryEmit(RobotEvent.Connected(id))
         eventsSink.tryEmit(RobotEvent.ServicesReady(id))
     }
@@ -79,6 +88,7 @@ class BluezRobotTransport : RobotTransport {
     override suspend fun disconnect() {
         runCatching { writeCommand(KamigamiProtocol.stopDrive()) }
         val path = connectedDevicePath
+        stopNotifications()
         if (path != null) {
             runCatching {
                 connection.getRemoteObject(BLUEZ, path, Device1::class.java).Disconnect()
@@ -87,6 +97,7 @@ class BluezRobotTransport : RobotTransport {
         eventsSink.tryEmit(RobotEvent.Disconnected(path?.let(::RobotId), "Disconnected"))
         connectedDevicePath = null
         commandCharacteristicPath = null
+        notifyCharacteristicPath = null
     }
 
     suspend fun readBatteryLevel(): Int? {
@@ -135,6 +146,55 @@ class BluezRobotTransport : RobotTransport {
                 it.startsWith(devicePath) && uuid.equals(KamigamiUuids.COMMAND_WRITE, ignoreCase = true)
             }
         }
+
+    private fun findNotifyCharacteristic(devicePath: String): String? =
+        findObjectsByInterface(GATT_CHARACTERISTIC_IFACE).firstNotNullOfOrNull { (path, interfaces) ->
+            val uuid = interfaces[GATT_CHARACTERISTIC_IFACE].orEmpty().string("UUID")
+            path.path.takeIf {
+                it.startsWith(devicePath) && uuid.equals(KamigamiUuids.NOTIFICATION, ignoreCase = true)
+            }
+        }
+
+    private fun startNotifications(devicePath: String) {
+        val path = findNotifyCharacteristic(devicePath)
+        if (path == null) {
+            eventsSink.tryEmit(RobotEvent.Log("Robot notification characteristic not found under $devicePath"))
+            return
+        }
+        notifyCharacteristicPath = path
+        val characteristic = connection.getRemoteObject(BLUEZ, path, GattCharacteristic1::class.java)
+        runCatching { characteristic.StartNotify() }
+            .onFailure { eventsSink.tryEmit(RobotEvent.Log("StartNotify failed: ${it.message}")) }
+        notificationJob?.cancel()
+        notificationJob = scope.launch {
+            val properties = connection.getRemoteObject(BLUEZ, path, Properties::class.java)
+            var lastValue = byteArrayOf()
+            while (true) {
+                runCatching {
+                    properties.Get<ByteArray>(GATT_CHARACTERISTIC_IFACE, "Value")
+                }.onSuccess { value ->
+                    if (value.isNotEmpty() && !value.contentEquals(lastValue)) {
+                        lastValue = value
+                        eventsSink.tryEmit(RobotEvent.NotificationReceived(value))
+                        KamigamiProtocol.parseInfraredNotification(value)?.let { infrared ->
+                            eventsSink.tryEmit(RobotEvent.InfraredReceived(infrared))
+                        }
+                    }
+                }
+                delay(40)
+            }
+        }
+    }
+
+    private fun stopNotifications() {
+        notificationJob?.cancel()
+        notificationJob = null
+        notifyCharacteristicPath?.let { path ->
+            runCatching {
+                connection.getRemoteObject(BLUEZ, path, GattCharacteristic1::class.java).StopNotify()
+            }
+        }
+    }
 
     private fun findBatteryCharacteristic(devicePath: String): String? =
         findObjectsByInterface(GATT_CHARACTERISTIC_IFACE).firstNotNullOfOrNull { (path, interfaces) ->
@@ -188,4 +248,6 @@ interface Device1 : DBusInterface {
 interface GattCharacteristic1 : DBusInterface {
     fun WriteValue(value: ByteArray, options: Map<String, Variant<*>>)
     fun ReadValue(options: Map<String, Variant<*>>): ByteArray
+    fun StartNotify()
+    fun StopNotify()
 }

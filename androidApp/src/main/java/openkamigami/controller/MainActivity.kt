@@ -8,6 +8,8 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.view.HapticFeedbackConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -34,6 +36,7 @@ import openkamigami.session.RobotHandle
 import openkamigami.session.SmokeTestSession
 import openkamigami.transport.AndroidRobotTransport
 import openkamigami.transport.RobotAdvertisement
+import openkamigami.transport.RobotEvent
 
 class MainActivity : Activity(), CoroutineScope by MainScope() {
     private lateinit var transport: AndroidRobotTransport
@@ -42,6 +45,11 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private var discovered: RobotAdvertisement? = null
     private var eventJob: Job? = null
     private val driveLimiter = DriveCommandLimiter()
+    private var attackPressed = false
+    private var shieldPressed = false
+    private var lastAttackAt = 0L
+    private var nextInfraredId = 1
+    private var lastGamepadDeviceId: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,7 +58,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         setContentView(buildView())
         requestNeededPermissions()
         eventJob = launch {
-            transport.events.collect { appendLog(it.toString()) }
+            transport.events.collect(::handleRobotEvent)
         }
     }
 
@@ -71,11 +79,20 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         if (event.action == MotionEvent.ACTION_MOVE &&
             event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
         ) {
+            lastGamepadDeviceId = event.deviceId
             sendDriveInput(
                 DriveInput(
                     forward = -event.centeredAxis(MotionEvent.AXIS_Y),
                     turn = event.centeredAxis(MotionEvent.AXIS_X),
                 ),
+            )
+            setAttackPressed(
+                event.triggerPressed(MotionEvent.AXIS_RTRIGGER) ||
+                    event.triggerPressed(MotionEvent.AXIS_GAS),
+            )
+            setShieldPressed(
+                event.triggerPressed(MotionEvent.AXIS_LTRIGGER) ||
+                    event.triggerPressed(MotionEvent.AXIS_BRAKE),
             )
             return true
         }
@@ -89,6 +106,23 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
             return super.dispatchKeyEvent(event)
         }
         val pressed = event.action == KeyEvent.ACTION_DOWN
+        lastGamepadDeviceId = event.deviceId
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_R2,
+            KeyEvent.KEYCODE_BUTTON_A,
+            -> {
+                setAttackPressed(pressed)
+                return true
+            }
+            KeyEvent.KEYCODE_BUTTON_L1,
+            KeyEvent.KEYCODE_BUTTON_L2,
+            KeyEvent.KEYCODE_BUTTON_B,
+            -> {
+                setShieldPressed(pressed)
+                return true
+            }
+        }
         val input = when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> DriveInput(if (pressed) 1f else 0f, 0f)
             KeyEvent.KEYCODE_DPAD_DOWN -> DriveInput(if (pressed) -1f else 0f, 0f)
@@ -98,6 +132,24 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         }
         sendDriveInput(input)
         return true
+    }
+
+    private fun handleRobotEvent(event: RobotEvent) {
+        when (event) {
+            is RobotEvent.InfraredReceived -> handleInfraredHit(event)
+            else -> appendLog(event.toString())
+        }
+    }
+
+    private fun handleInfraredHit(event: RobotEvent.InfraredReceived) {
+        val infrared = event.infrared
+        if (infrared.command != ATTACK_IR_COMMAND) return
+        if (shieldPressed) {
+            appendLog("Shield blocked hit from ${infrared.direction.toInfraredDirectionLabel()}")
+            return
+        }
+        rumbleLastGamepad()
+        appendLog("Hit from ${infrared.direction.toInfraredDirectionLabel()}")
     }
 
     private fun buildView(): LinearLayout {
@@ -251,12 +303,62 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         }
     }
 
+    private fun setAttackPressed(pressed: Boolean) {
+        val now = System.currentTimeMillis()
+        val cooldownReady = now - lastAttackAt >= ATTACK_COOLDOWN_MS
+        if (pressed && (!attackPressed || cooldownReady)) {
+            lastAttackAt = now
+            sendAttack()
+        }
+        attackPressed = pressed
+    }
+
+    private fun setShieldPressed(pressed: Boolean) {
+        shieldPressed = pressed
+    }
+
+    private fun sendAttack() {
+        val packet = KamigamiProtocol.infrared(nextInfraredId, ATTACK_IR_COMMAND)
+        nextInfraredId = if (nextInfraredId >= 255) 1 else nextInfraredId + 1
+        launch {
+            runCatching {
+                repeat(2) { repeatIndex ->
+                    transport.writeCommand(packet)
+                    if (repeatIndex == 0) {
+                        kotlinx.coroutines.delay(40)
+                    }
+                }
+            }.onSuccess {
+                appendLog("Attack sent")
+            }.onFailure {
+                appendLog("Attack failed: ${it.message}")
+            }
+        }
+    }
+
     private fun sendStopDrive() {
         val packet = driveLimiter.forceStopPacket(System.currentTimeMillis())
         launch {
             runCatching {
                 transport.writeCommand(packet)
             }
+        }
+    }
+
+    private fun rumbleLastGamepad() {
+        val vibrator = lastGamepadDeviceId
+            ?.let(InputDevice::getDevice)
+            ?.vibrator
+            ?.takeIf { it.hasVibrator() }
+        if (vibrator != null) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                vibrator.vibrate(VibrationEffect.createOneShot(350, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(350)
+            }
+        } else {
+            window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
 
@@ -274,7 +376,22 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         val value = getAxisValue(axis)
         return if (range != null && kotlin.math.abs(value) <= range.flat) 0f else value.coerceIn(-1f, 1f)
     }
+
+    private fun MotionEvent.triggerPressed(axis: Int): Boolean =
+        getAxisValue(axis).coerceIn(0f, 1f) > TRIGGER_THRESHOLD
 }
+
+private fun Int.toInfraredDirectionLabel(): String =
+    when (this) {
+        1 -> "front"
+        2 -> "back"
+        -1 -> "any"
+        else -> "direction $this"
+    }
+
+private const val ATTACK_IR_COMMAND = 3
+private const val ATTACK_COOLDOWN_MS = 500L
+private const val TRIGGER_THRESHOLD = 0.55f
 
 private class DrivePadView(context: android.content.Context) : View(context) {
     var onInput: (DriveInput) -> Unit = {}

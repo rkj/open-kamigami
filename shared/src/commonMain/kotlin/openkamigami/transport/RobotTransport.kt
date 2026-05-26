@@ -1,6 +1,7 @@
 package openkamigami.transport
 
 import kotlinx.coroutines.flow.Flow
+import openkamigami.protocol.InfraredMessage
 
 @JvmInline
 value class RobotId(val value: String)
@@ -24,6 +25,13 @@ sealed interface RobotEvent {
     data class Connected(val robotId: RobotId) : RobotEvent
     data class Disconnected(val robotId: RobotId?, val reason: String?) : RobotEvent
     data class ServicesReady(val robotId: RobotId) : RobotEvent
+    data class NotificationReceived(val bytes: ByteArray) : RobotEvent {
+        override fun equals(other: Any?): Boolean =
+            other is NotificationReceived && bytes.contentEquals(other.bytes)
+
+        override fun hashCode(): Int = bytes.contentHashCode()
+    }
+    data class InfraredReceived(val infrared: InfraredMessage) : RobotEvent
     data class CommandWritten(val bytes: ByteArray) : RobotEvent {
         override fun equals(other: Any?): Boolean =
             other is CommandWritten && bytes.contentEquals(other.bytes)

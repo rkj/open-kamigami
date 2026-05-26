@@ -121,6 +121,32 @@ Signed byte behavior is expected for reverse motion.
 [0x03, id, command]
 ```
 
+`id` is a caller-chosen packet id used to ignore duplicate IR receives. The
+original app sent each IR action twice with the same id.
+
+Known battle commands:
+
+| Command | Meaning |
+| --- | --- |
+| `0x03` | Attack shot |
+
+The original app also used command `0x01` for a heal action, but Open Kamigami
+does not expose healing yet.
+
+Incoming IR notifications are emitted on the robot notification characteristic:
+
+```text
+[0x03, direction, id, command]
+```
+
+Known directions:
+
+| Direction | Meaning |
+| --- | --- |
+| `0x01` | Front receiver |
+| `0x02` | Back receiver |
+| `0xff` / `-1` | Any receiver |
+
 ### Request IMU Configuration
 
 ```text

@@ -43,7 +43,9 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 Open **Open Kamigami**, grant Bluetooth permissions, tap **Scan**, then
 **Connect + blue eyes**. The Android test app currently controls one robot and
-also exposes **Rainbow** and **Flash** buttons for that connected robot.
+also exposes **Rainbow** and **Flash** buttons for that connected robot. With a
+connected Android gamepad, the left stick drives, right trigger/R1/A shoots IR,
+and left trigger/L1/B shields.
 
 ### Linux / Steam Deck
 
@@ -62,6 +64,10 @@ Controller assignments are saved by robot Bluetooth ID in
 `~/.config/open-kamigami/controller-assignments.properties`. The desktop app
 restores matching assignments on reconnect and otherwise assigns the first free
 controller when a robot connects.
+
+Desktop controller mapping uses the left stick for drive, right trigger/RB/A
+for IR shooting, and left trigger/LB/B for shield. Incoming IR hits rumble the
+assigned controller when the controller backend exposes vibration.
 
 For controller input testing, run:
 

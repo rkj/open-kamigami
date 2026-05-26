@@ -72,7 +72,7 @@ as decisions instead of silently baking them into code.
 - [ ] Request Android 12+ Bluetooth permissions.
 - [ ] Request legacy location permission only where required for scanning.
 - [ ] Enforce one active Android robot session.
-- [ ] Enable robot notification characteristic.
+- [x] Enable robot notification characteristic.
 - [ ] Implement queued descriptor writes, reads, and command writes.
 - [ ] Add dev-only debug screen with safe preset commands and guarded hex
   writes.
@@ -93,6 +93,8 @@ as decisions instead of silently baking them into code.
 - [x] Add SDL GameController input adapter.
 - [x] Add controller-to-robot assignment model.
 - [x] Add desktop UI for assigning controllers to robots.
+- [x] Add IR attack and shield input from assigned controllers.
+- [x] Rumble assigned controller on incoming IR hit.
 - [ ] Support two active robot sessions with independent stop behavior.
 - [ ] Package local Linux build for Steam Deck testing.
 - [ ] Test in desktop mode.

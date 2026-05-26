@@ -27,11 +27,20 @@ data class EyeColor(val red: Int, val green: Int, val blue: Int) {
 
 data class MotorPower(val left: Float, val right: Float)
 
+data class InfraredMessage(
+    val direction: Int,
+    val id: Int,
+    val command: Int,
+)
+
 object KamigamiProtocol {
     fun eyeColor(color: EyeColor): ByteArray =
         byteArrayOf(0x01, 0x00, color.red.toByte(), color.green.toByte(), color.blue.toByte(), 0x00, 0x00)
 
     fun stopDrive(): ByteArray = byteArrayOf(0x02, 0x00, 0x00, 0x00, 0x00, 0x00)
+
+    fun infrared(id: Int, command: Int): ByteArray =
+        byteArrayOf(0x03, id.toByte(), command.toByte())
 
     fun directDrive(power: MotorPower): ByteArray =
         byteArrayOf(
@@ -46,5 +55,14 @@ object KamigamiProtocol {
     private fun Float.toMotorByte(): Byte {
         val scaled = coerceIn(-1f, 1f) * 63f
         return scaled.roundToInt().toByte()
+    }
+
+    fun parseInfraredNotification(bytes: ByteArray): InfraredMessage? {
+        if (bytes.size < 4 || bytes[0] != 0x03.toByte()) return null
+        return InfraredMessage(
+            direction = bytes[1].toInt(),
+            id = bytes[2].toInt() and 0xFF,
+            command = bytes[3].toInt() and 0xFF,
+        )
     }
 }

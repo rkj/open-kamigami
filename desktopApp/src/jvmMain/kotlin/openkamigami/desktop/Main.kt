@@ -35,6 +35,7 @@ import androidx.compose.ui.window.application
 import java.io.File
 import java.util.Properties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
@@ -48,7 +49,9 @@ import openkamigami.protocol.KamigamiProtocol
 import openkamigami.session.LightShowSession
 import openkamigami.session.RobotHandle
 import openkamigami.transport.BluezRobotTransport
+import openkamigami.transport.ControllerId
 import openkamigami.transport.RobotAdvertisement
+import openkamigami.transport.RobotEvent
 
 fun main() {
     System.setProperty("org.slf4j.simpleLogger.defaultLogLevel", "warn")
@@ -73,8 +76,13 @@ private fun DesktopControlScreen() {
     val robots = remember { mutableStateListOf<DesktopRobot>() }
     val gamepads = remember { mutableStateListOf<GamepadDevice>() }
     val gamepadInputs = remember { mutableStateMapOf<String, DriveInput>() }
+    val gamepadStates = remember { mutableStateMapOf<String, GamepadDriveState>() }
     val assignments = remember { mutableStateMapOf<String, String>() }
     val driveLimiters = remember { mutableMapOf<String, DriveCommandLimiter>() }
+    val shieldedRobots = remember { mutableStateMapOf<String, Boolean>() }
+    val lastAttackPressedByRobot = remember { mutableMapOf<String, Boolean>() }
+    val lastAttackAtByRobot = remember { mutableMapOf<String, Long>() }
+    var nextInfraredId by remember { mutableStateOf(1) }
     val logs = remember { mutableStateListOf("Open Kamigami desktop control") }
     val assignmentStore = remember { ControllerAssignmentStore() }
     val controllerBackend = remember { createDesktopControllerBackend { logs += it } }
@@ -108,6 +116,7 @@ private fun DesktopControlScreen() {
                 id = robot.advertisement.id.value,
                 label = robot.advertisement.shortLabel(),
                 transport = transport,
+                eventJob = robot.eventJob,
             )
         }
 
@@ -138,6 +147,42 @@ private fun DesktopControlScreen() {
         logs += "Assigned ${controller.name} to ${robotId.substringAfterLast('_')}"
     }
 
+    fun handleInfraredHit(robotId: String, label: String, event: RobotEvent.InfraredReceived) {
+        val infrared = event.infrared
+        if (infrared.command != ATTACK_IR_COMMAND) return
+
+        val direction = infrared.direction.toInfraredDirectionLabel()
+        if (shieldedRobots[robotId] == true) {
+            logs += "Shield blocked hit on $label from $direction"
+            return
+        }
+
+        val controllerId = assignments[robotId]
+        if (controllerId == null) {
+            logs += "Hit $label from $direction; no controller assigned for rumble"
+            return
+        }
+
+        scope.launch {
+            val rumbled = withContext(Dispatchers.IO) {
+                controllerBackend.rumble(ControllerId(controllerId), strongMagnitude = 1f, weakMagnitude = 0.85f, durationMs = 350)
+            }
+            logs += "Hit $label from $direction${if (rumbled) "" else "; rumble unavailable"}"
+        }
+    }
+
+    fun startRobotEventCollection(id: String, label: String, transport: BluezRobotTransport): Job =
+        scope.launch {
+            transport.events.collect { event ->
+                when (event) {
+                    is RobotEvent.InfraredReceived -> handleInfraredHit(id, label, event)
+                    is RobotEvent.Failure -> logs += "$label failure: ${event.message}"
+                    is RobotEvent.Log -> logs += "$label ${event.message}"
+                    else -> Unit
+                }
+            }
+        }
+
     fun connectRobot(robot: DesktopRobot) {
         val id = robot.advertisement.id.value
         scope.launch {
@@ -148,12 +193,14 @@ private fun DesktopControlScreen() {
             }
             if (result.connected) {
                 val battery = withContext(Dispatchers.IO) { runCatching { transport.readBatteryLevel() }.getOrNull() }
+                val eventJob = startRobotEventCollection(id, robot.advertisement.shortLabel(), transport)
                 updateRobot(id) {
                     it.copy(
                         connected = true,
                         connecting = false,
                         batteryPercent = battery,
                         transport = transport,
+                        eventJob = eventJob,
                     )
                 }
                 autoAssignController(id)
@@ -174,6 +221,7 @@ private fun DesktopControlScreen() {
             val activeIds = discovered.map { it.id.value }.toSet()
             gamepadInputs.keys.filter { it !in activeIds }.forEach { id ->
                 gamepadInputs.remove(id)
+                gamepadStates.remove(id)
                 assignments.keys.filter { assignments[it] == id }.forEach { assignments.remove(it) }
             }
             delay(2_000)
@@ -197,14 +245,33 @@ private fun DesktopControlScreen() {
             val controllerStates = controllerBackend.poll()
             controllerStates.forEach { state ->
                 gamepadInputs[state.device.id.value] = state.input
+                gamepadStates[state.device.id.value] = state
             }
             val assignmentSnapshot = assignments.toMap()
             val inputSnapshot = gamepadInputs.toMap()
+            val controllerStateSnapshot = gamepadStates.toMap()
             val writes = connectedRobots().mapNotNull { robot ->
                 val assignedController = assignmentSnapshot[robot.id]
                 val input = assignedController?.let { inputSnapshot[it] } ?: DriveInput(0f, 0f)
                 val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }.nextPacket(input, now)
                 packet?.let { robot to it }
+            }
+            val attackWrites = mutableListOf<Pair<ConnectedDesktopRobot, ByteArray>>()
+            connectedRobots().forEach { robot ->
+                val state = assignmentSnapshot[robot.id]?.let { controllerStateSnapshot[it] }
+                shieldedRobots[robot.id] = state?.shieldPressed == true
+
+                val attackPressed = state?.attackPressed == true
+                val wasAttackPressed = lastAttackPressedByRobot[robot.id] == true
+                val lastAttackAt = lastAttackAtByRobot[robot.id] ?: 0L
+                val cooldownReady = now - lastAttackAt >= ATTACK_COOLDOWN_MS
+                if (attackPressed && (!wasAttackPressed || cooldownReady)) {
+                    val packet = KamigamiProtocol.infrared(nextInfraredId, ATTACK_IR_COMMAND)
+                    nextInfraredId = if (nextInfraredId >= 255) 1 else nextInfraredId + 1
+                    lastAttackAtByRobot[robot.id] = now
+                    attackWrites += robot to packet
+                }
+                lastAttackPressedByRobot[robot.id] = attackPressed
             }
             if (writes.isNotEmpty()) {
                 val results = withContext(Dispatchers.IO) {
@@ -216,6 +283,27 @@ private fun DesktopControlScreen() {
                 }
                 results.forEach { (label, result) ->
                     result.onFailure { error -> logs += "Drive failed for $label: ${error.message}" }
+                }
+            }
+            if (attackWrites.isNotEmpty()) {
+                val results = withContext(Dispatchers.IO) {
+                    attackWrites.map { (robot, packet) ->
+                        async {
+                            robot.label to runCatching {
+                                repeat(2) { repeatIndex ->
+                                    robot.transport.writeCommand(packet)
+                                    if (repeatIndex == 0) delay(40)
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                results.forEach { (label, result) ->
+                    if (result.isSuccess) {
+                        logs += "Attack sent from $label"
+                    } else {
+                        logs += "Attack failed for $label: ${result.exceptionOrNull()?.message}"
+                    }
                 }
             }
             delay(40)
@@ -243,6 +331,7 @@ private fun DesktopControlScreen() {
                 withContext(Dispatchers.IO) {
                     connected.map { robot ->
                         async {
+                            robot.eventJob?.cancel()
                             stopRobot(robot.transport)
                             runCatching { robot.transport.disconnect() }
                         }
@@ -290,12 +379,18 @@ private fun DesktopControlScreen() {
                         results.forEach { connectedResult ->
                             val id = connectedResult.robot.advertisement.id.value
                             if (connectedResult.result.connected) {
+                                val eventJob = startRobotEventCollection(
+                                    id = id,
+                                    label = connectedResult.robot.advertisement.shortLabel(),
+                                    transport = connectedResult.transport,
+                                )
                                 updateRobot(id) {
                                     it.copy(
                                         connected = true,
                                         connecting = false,
                                         batteryPercent = connectedResult.batteryPercent,
                                         transport = connectedResult.transport,
+                                        eventJob = eventJob,
                                     )
                                 }
                                 autoAssignController(id)
@@ -372,6 +467,7 @@ private fun DesktopControlScreen() {
                         val results = withContext(Dispatchers.IO) {
                             connected.map { robot ->
                                 async {
+                                    robot.eventJob?.cancel()
                                     stopRobot(robot.transport)
                                     robot.label to runCatching { robot.transport.disconnect() }
                                 }
@@ -379,7 +475,7 @@ private fun DesktopControlScreen() {
                         }
                         connected.forEach { robot ->
                             updateRobot(robot.id) {
-                                it.copy(connected = false, connecting = false, batteryPercent = null, transport = null)
+                                it.copy(connected = false, connecting = false, batteryPercent = null, transport = null, eventJob = null)
                             }
                         }
                         results.forEach { (label, result) ->
@@ -403,7 +499,12 @@ private fun DesktopControlScreen() {
             } else {
                 gamepads.forEach { controller ->
                     val input = gamepadInputs[controller.id.value] ?: DriveInput(0f, 0f)
-                    Text("${controller.name} (${controller.backend}) forward=${input.forward.format2()} turn=${input.turn.format2()}")
+                    val state = gamepadStates[controller.id.value]
+                    Text(
+                        "${controller.name} (${controller.backend}) " +
+                            "forward=${input.forward.format2()} turn=${input.turn.format2()} " +
+                            "attack=${state?.attackPressed == true} shield=${state?.shieldPressed == true}",
+                    )
                 }
             }
         }
@@ -421,9 +522,11 @@ private fun DesktopControlScreen() {
                     onDisconnect = {
                         val id = robotId
                         val transport = robot.transport
+                        val eventJob = robot.eventJob
                         scope.launch {
                             val result = withContext(Dispatchers.IO) {
                                 if (transport != null) {
+                                    eventJob?.cancel()
                                     stopRobot(transport)
                                     runCatching { transport.disconnect() }
                                 } else {
@@ -431,7 +534,7 @@ private fun DesktopControlScreen() {
                                 }
                             }
                             updateRobot(id) {
-                                it.copy(connected = false, connecting = false, batteryPercent = null, transport = null)
+                                it.copy(connected = false, connecting = false, batteryPercent = null, transport = null, eventJob = null)
                             }
                             logs += if (result.isSuccess) {
                                 "Disconnected ${robot.advertisement.shortLabel()}"
@@ -532,12 +635,14 @@ private data class DesktopRobot(
     val connecting: Boolean = false,
     val batteryPercent: Int? = null,
     val transport: BluezRobotTransport? = null,
+    val eventJob: Job? = null,
 )
 
 private data class ConnectedDesktopRobot(
     val id: String,
     val label: String,
     val transport: BluezRobotTransport,
+    val eventJob: Job?,
 )
 
 private data class DesktopConnectResult(
@@ -638,3 +743,14 @@ private fun RobotAdvertisement.shortLabel(): String =
 
 internal fun Float.format2(): String =
     "%+.2f".format(this)
+
+private fun Int.toInfraredDirectionLabel(): String =
+    when (this) {
+        1 -> "front"
+        2 -> "back"
+        -1 -> "any"
+        else -> "direction $this"
+    }
+
+private const val ATTACK_IR_COMMAND = 3
+private const val ATTACK_COOLDOWN_MS = 500L

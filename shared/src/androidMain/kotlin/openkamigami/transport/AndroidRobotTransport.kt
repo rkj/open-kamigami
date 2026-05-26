@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
 import openkamigami.protocol.KamigamiAdvertisement
+import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.KamigamiUuids
 import java.util.UUID
 
@@ -34,6 +36,7 @@ class AndroidRobotTransport(
 
     private var gatt: BluetoothGatt? = null
     private var commandCharacteristic: BluetoothGattCharacteristic? = null
+    private var notificationCharacteristic: BluetoothGattCharacteristic? = null
     private var connectedRobotId: RobotId? = null
     private var connectWaiter: CompletableDeferred<Unit>? = null
     private var writeWaiter: CompletableDeferred<Unit>? = null
@@ -109,6 +112,7 @@ class AndroidRobotTransport(
         activeGatt?.close()
         gatt = null
         commandCharacteristic = null
+        notificationCharacteristic = null
         connectedRobotId = null
     }
 
@@ -140,6 +144,7 @@ class AndroidRobotTransport(
             }
             val service = gatt.getService(UUID.fromString(KamigamiUuids.ROBOT_SERVICE))
             val characteristic = service?.getCharacteristic(UUID.fromString(KamigamiUuids.COMMAND_WRITE))
+            val notifyCharacteristic = service?.getCharacteristic(UUID.fromString(KamigamiUuids.NOTIFICATION))
             if (characteristic == null) {
                 val message = "Robot command characteristic not found"
                 eventsSink.tryEmit(RobotEvent.Failure(message))
@@ -147,6 +152,12 @@ class AndroidRobotTransport(
                 return
             }
             commandCharacteristic = characteristic
+            notificationCharacteristic = notifyCharacteristic
+            if (notifyCharacteristic != null) {
+                enableNotifications(gatt, notifyCharacteristic)
+            } else {
+                eventsSink.tryEmit(RobotEvent.Log("Robot notification characteristic not found"))
+            }
             val robotId = RobotId(gatt.device.address)
             eventsSink.tryEmit(RobotEvent.ServicesReady(robotId))
             connectWaiter?.complete(Unit)
@@ -165,6 +176,42 @@ class AndroidRobotTransport(
                 eventsSink.tryEmit(RobotEvent.Failure(message))
                 writeWaiter?.completeExceptionally(IllegalStateException(message))
             }
+        }
+
+        @Deprecated("Deprecated in Android 13")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            characteristic.value?.let(::emitNotification)
+        }
+
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            value: ByteArray,
+        ) {
+            emitNotification(value)
+        }
+    }
+
+    private fun enableNotifications(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+        gatt.setCharacteristicNotification(characteristic, true)
+        val descriptor = characteristic.getDescriptor(UUID.fromString(KamigamiUuids.CCCD)) ?: return
+        if (Build.VERSION.SDK_INT >= 33) {
+            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        } else {
+            @Suppress("DEPRECATION")
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            @Suppress("DEPRECATION")
+            gatt.writeDescriptor(descriptor)
+        }
+    }
+
+    private fun emitNotification(value: ByteArray) {
+        eventsSink.tryEmit(RobotEvent.NotificationReceived(value))
+        KamigamiProtocol.parseInfraredNotification(value)?.let { infrared ->
+            eventsSink.tryEmit(RobotEvent.InfraredReceived(infrared))
         }
     }
 

@@ -1,6 +1,7 @@
 package openkamigami.desktop
 
 import com.studiohartman.jamepad.ControllerAxis
+import com.studiohartman.jamepad.ControllerButton
 import com.studiohartman.jamepad.ControllerIndex
 import com.studiohartman.jamepad.ControllerManager
 import kotlinx.coroutines.Dispatchers
@@ -34,9 +35,24 @@ class SdlGamepadBackend : DesktopControllerBackend {
                         forward = -controller.getAxisState(ControllerAxis.LEFTY).coerceIn(-1f, 1f),
                         turn = controller.getAxisState(ControllerAxis.LEFTX).coerceIn(-1f, 1f),
                     ),
+                    attackPressed = controller.getAxisState(ControllerAxis.TRIGGERRIGHT) > TRIGGER_THRESHOLD ||
+                        controller.isPressed(ControllerButton.RIGHTBUMPER) ||
+                        controller.isPressed(ControllerButton.A),
+                    shieldPressed = controller.getAxisState(ControllerAxis.TRIGGERLEFT) > TRIGGER_THRESHOLD ||
+                        controller.isPressed(ControllerButton.LEFTBUMPER) ||
+                        controller.isPressed(ControllerButton.B),
                 )
             }
         }
+
+    override fun rumble(controllerId: ControllerId, strongMagnitude: Float, weakMagnitude: Float, durationMs: Int): Boolean {
+        val index = controllerId.value.removePrefix("sdl:").toIntOrNull() ?: return false
+        return runCatching {
+            val controller = manager.getControllerIndex(index)
+            controller.isConnected && controller.canVibrate() &&
+                controller.doVibration(strongMagnitude.coerceIn(0f, 1f), weakMagnitude.coerceIn(0f, 1f), durationMs)
+        }.getOrDefault(false)
+    }
 
     override fun close() {
         runCatching { manager.quitSDLGamepad() }
@@ -58,5 +74,14 @@ class SdlGamepadBackend : DesktopControllerBackend {
             name = runCatching { name }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Controller $index",
             backend = name,
         )
+    }
+
+    private fun ControllerIndex.isPressed(button: ControllerButton): Boolean =
+        runCatching {
+            isButtonAvailable(button) && isButtonPressed(button)
+        }.getOrDefault(false)
+
+    private companion object {
+        const val TRIGGER_THRESHOLD = 0.55f
     }
 }

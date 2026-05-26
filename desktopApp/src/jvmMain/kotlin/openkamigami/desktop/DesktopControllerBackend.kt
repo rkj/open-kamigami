@@ -13,6 +13,8 @@ data class GamepadDevice(
 data class GamepadDriveState(
     val device: GamepadDevice,
     val input: DriveInput,
+    val attackPressed: Boolean = false,
+    val shieldPressed: Boolean = false,
 )
 
 interface DesktopControllerBackend : AutoCloseable {
@@ -21,6 +23,9 @@ interface DesktopControllerBackend : AutoCloseable {
     suspend fun discover(): List<GamepadDevice>
 
     suspend fun poll(): List<GamepadDriveState>
+
+    fun rumble(controllerId: ControllerId, strongMagnitude: Float = 0.8f, weakMagnitude: Float = 0.8f, durationMs: Int = 250): Boolean =
+        false
 }
 
 fun createDesktopControllerBackend(log: (String) -> Unit): DesktopControllerBackend =
