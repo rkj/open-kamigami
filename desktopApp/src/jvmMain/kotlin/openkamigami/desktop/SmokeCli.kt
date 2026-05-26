@@ -74,7 +74,7 @@ private class TerminalMode {
     private val original = runCatching { stty("-g") }.getOrNull()
 
     fun enterRaw() {
-        runCatching { stty("raw", "-echo", "min", "1", "time", "0") }
+        runCatching { stty("-icanon", "-echo", "icrnl", "min", "1", "time", "0") }
     }
 
     fun restore() {
