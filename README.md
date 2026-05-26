@@ -45,7 +45,8 @@ Open **Open Kamigami**, grant Bluetooth permissions, tap **Scan**, then
 **Connect + blue eyes**. The Android test app currently controls one robot and
 also exposes **Rainbow** and **Flash** buttons for that connected robot. With a
 connected Android gamepad, the left stick drives, right trigger/R1/A shoots IR,
-and left trigger/L1/B shields.
+and left trigger/L1/B activates a 3-second shield with a 10-second recharge.
+The Android app shows local shots, hits taken, blocks, and shield status.
 
 ### Linux / Steam Deck
 
@@ -66,8 +67,11 @@ restores matching assignments on reconnect and otherwise assigns the first free
 controller when a robot connects.
 
 Desktop controller mapping uses the left stick for drive, right trigger/RB/A
-for IR shooting, and left trigger/LB/B for shield. Incoming IR hits rumble the
-assigned controller when the controller backend exposes vibration.
+for IR shooting, and left trigger/LB/B for a timed shield. Incoming IR hits
+rumble the assigned controller when the controller backend exposes vibration.
+The desktop app attributes hits by matching incoming IR ids against recent
+shots, then displays per-robot shots, hits, hits taken, blocks, and recent
+battle events. First-pass synthetic shoot, hit, and shield sounds are enabled.
 
 For controller input testing, run:
 

@@ -95,6 +95,9 @@ as decisions instead of silently baking them into code.
 - [x] Add desktop UI for assigning controllers to robots.
 - [x] Add IR attack and shield input from assigned controllers.
 - [x] Rumble assigned controller on incoming IR hit.
+- [x] Show battle score and inferred hit attribution in desktop app.
+- [x] Add timed shield duration and recharge.
+- [x] Add first-pass shoot, hit, and shield sound effects.
 - [ ] Support two active robot sessions with independent stop behavior.
 - [ ] Package local Linux build for Steam Deck testing.
 - [ ] Test in desktop mode.

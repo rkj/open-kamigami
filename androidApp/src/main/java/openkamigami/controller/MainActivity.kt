@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -42,23 +44,41 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private lateinit var transport: AndroidRobotTransport
     private lateinit var session: SmokeTestSession
     private lateinit var logView: TextView
+    private lateinit var battleView: TextView
+    private lateinit var toneGenerator: ToneGenerator
     private var discovered: RobotAdvertisement? = null
     private var eventJob: Job? = null
+    private var battleStatusJob: Job? = null
     private val driveLimiter = DriveCommandLimiter()
     private var attackPressed = false
-    private var shieldPressed = false
+    private var shieldInputPressed = false
+    private var shieldActiveUntil = 0L
+    private var shieldReadyAt = 0L
     private var lastAttackAt = 0L
+    private var lastInfraredHitId = -1
+    private var lastInfraredHitAt = 0L
     private var nextInfraredId = 1
     private var lastGamepadDeviceId: Int? = null
+    private var shotsFired = 0
+    private var hitsTaken = 0
+    private var blocks = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
         transport = AndroidRobotTransport(this)
         session = SmokeTestSession(transport)
         setContentView(buildView())
+        updateBattleView()
         requestNeededPermissions()
         eventJob = launch {
             transport.events.collect(::handleRobotEvent)
+        }
+        battleStatusJob = launch {
+            while (true) {
+                updateBattleView()
+                kotlinx.coroutines.delay(250)
+            }
         }
     }
 
@@ -66,6 +86,8 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         sendStopDrive()
         launch { session.stopAndDisconnect() }
         eventJob?.cancel()
+        battleStatusJob?.cancel()
+        toneGenerator.release()
         cancel()
         super.onDestroy()
     }
@@ -144,10 +166,20 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private fun handleInfraredHit(event: RobotEvent.InfraredReceived) {
         val infrared = event.infrared
         if (infrared.command != ATTACK_IR_COMMAND) return
-        if (shieldPressed) {
+        val now = System.currentTimeMillis()
+        if (infrared.id == lastInfraredHitId && now - lastInfraredHitAt < HIT_DEDUPE_WINDOW_MS) return
+        lastInfraredHitId = infrared.id
+        lastInfraredHitAt = now
+        if (now < shieldActiveUntil) {
+            blocks += 1
+            playShieldSound()
+            updateBattleView()
             appendLog("Shield blocked hit from ${infrared.direction.toInfraredDirectionLabel()}")
             return
         }
+        hitsTaken += 1
+        playHitSound()
+        updateBattleView()
         rumbleLastGamepad()
         appendLog("Hit from ${infrared.direction.toInfraredDirectionLabel()}")
     }
@@ -188,6 +220,9 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
             text = "Drive: touch pad or connected Android gamepad left stick"
             textSize = 14f
         }
+        battleView = TextView(this).apply {
+            textSize = 14f
+        }
         logView = TextView(this).apply {
             text = "Open Kamigami Android smoke test\n"
             textSize = 14f
@@ -206,6 +241,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         root.addView(flash)
         root.addView(driveHint)
         root.addView(drivePad)
+        root.addView(battleView)
         root.addView(stop)
         root.addView(scroll)
         return root
@@ -314,7 +350,15 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     private fun setShieldPressed(pressed: Boolean) {
-        shieldPressed = pressed
+        val now = System.currentTimeMillis()
+        if (pressed && !shieldInputPressed && now >= shieldReadyAt) {
+            shieldActiveUntil = now + SHIELD_ACTIVE_MS
+            shieldReadyAt = shieldActiveUntil + SHIELD_RECHARGE_MS
+            playShieldSound()
+            appendLog("Shield active")
+            updateBattleView()
+        }
+        shieldInputPressed = pressed
     }
 
     private fun sendAttack() {
@@ -329,11 +373,41 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
                     }
                 }
             }.onSuccess {
+                shotsFired += 1
+                playShootSound()
+                updateBattleView()
                 appendLog("Attack sent")
             }.onFailure {
                 appendLog("Attack failed: ${it.message}")
             }
         }
+    }
+
+    private fun updateBattleView() {
+        if (!::battleView.isInitialized) return
+        val now = System.currentTimeMillis()
+        runOnUiThread {
+            battleView.text = "Battle: shots=$shotsFired hits taken=$hitsTaken blocks=$blocks shield=${shieldLabel(now)}"
+        }
+    }
+
+    private fun shieldLabel(nowMs: Long): String =
+        when {
+            shieldActiveUntil > nowMs -> "active ${((shieldActiveUntil - nowMs) / 1000f).format1()}s"
+            shieldReadyAt > nowMs -> "charging ${((shieldReadyAt - nowMs) / 1000f).format1()}s"
+            else -> "ready"
+        }
+
+    private fun playShootSound() {
+        toneGenerator.startTone(ToneGenerator.TONE_DTMF_1, 80)
+    }
+
+    private fun playHitSound() {
+        toneGenerator.startTone(ToneGenerator.TONE_PROP_NACK, 180)
+    }
+
+    private fun playShieldSound() {
+        toneGenerator.startTone(ToneGenerator.TONE_PROP_ACK, 120)
     }
 
     private fun sendStopDrive() {
@@ -389,8 +463,14 @@ private fun Int.toInfraredDirectionLabel(): String =
         else -> "direction $this"
     }
 
+private fun Float.format1(): String =
+    "%.1f".format(this)
+
 private const val ATTACK_IR_COMMAND = 3
-private const val ATTACK_COOLDOWN_MS = 500L
+private const val ATTACK_COOLDOWN_MS = 1_000L
+private const val SHIELD_ACTIVE_MS = 3_000L
+private const val SHIELD_RECHARGE_MS = 10_000L
+private const val HIT_DEDUPE_WINDOW_MS = 3_000L
 private const val TRIGGER_THRESHOLD = 0.55f
 
 private class DrivePadView(context: android.content.Context) : View(context) {

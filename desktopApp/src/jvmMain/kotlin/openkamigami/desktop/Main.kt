@@ -80,9 +80,16 @@ private fun DesktopControlScreen() {
     val assignments = remember { mutableStateMapOf<String, String>() }
     val driveLimiters = remember { mutableMapOf<String, DriveCommandLimiter>() }
     val shieldedRobots = remember { mutableStateMapOf<String, Boolean>() }
+    val shieldStates = remember { mutableStateMapOf<String, ShieldState>() }
     val lastAttackPressedByRobot = remember { mutableMapOf<String, Boolean>() }
+    val lastShieldPressedByRobot = remember { mutableMapOf<String, Boolean>() }
     val lastAttackAtByRobot = remember { mutableMapOf<String, Long>() }
+    val pendingShots = remember { mutableMapOf<Int, PendingShot>() }
+    val processedInfraredHits = remember { mutableMapOf<String, Long>() }
+    val battleStats = remember { mutableStateMapOf<String, BattleStats>() }
+    val battleEvents = remember { mutableStateListOf<String>() }
     var nextInfraredId by remember { mutableStateOf(1) }
+    var battleClockMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val logs = remember { mutableStateListOf("Open Kamigami desktop control") }
     val assignmentStore = remember { ControllerAssignmentStore() }
     val controllerBackend = remember { createDesktopControllerBackend { logs += it } }
@@ -147,19 +154,54 @@ private fun DesktopControlScreen() {
         logs += "Assigned ${controller.name} to ${robotId.substringAfterLast('_')}"
     }
 
+    fun updateBattleStats(robotId: String, label: String, update: (BattleStats) -> BattleStats) {
+        battleStats[robotId] = update(battleStats[robotId] ?: BattleStats(label = label))
+    }
+
+    fun prunePendingShots(nowMs: Long) {
+        pendingShots.entries.removeIf { (_, shot) -> nowMs - shot.sentAtMs > HIT_ATTRIBUTION_WINDOW_MS }
+        processedInfraredHits.entries.removeIf { (_, seenAtMs) -> nowMs - seenAtMs > HIT_ATTRIBUTION_WINDOW_MS }
+    }
+
+    fun addBattleEvent(message: String) {
+        battleEvents += message
+        while (battleEvents.size > MAX_BATTLE_EVENTS) {
+            battleEvents.removeAt(0)
+        }
+    }
+
     fun handleInfraredHit(robotId: String, label: String, event: RobotEvent.InfraredReceived) {
         val infrared = event.infrared
         if (infrared.command != ATTACK_IR_COMMAND) return
 
+        val now = System.currentTimeMillis()
+        prunePendingShots(now)
+        val hitKey = "$robotId:${infrared.id}:${infrared.command}"
+        if (processedInfraredHits.put(hitKey, now) != null) return
+        val shot = pendingShots[infrared.id]
         val direction = infrared.direction.toInfraredDirectionLabel()
         if (shieldedRobots[robotId] == true) {
-            logs += "Shield blocked hit on $label from $direction"
+            updateBattleStats(robotId, label) { it.copy(blocks = it.blocks + 1) }
+            val source = shot?.takeIf { it.shooterId != robotId }?.shooterLabel ?: "unknown"
+            val message = "$label blocked $source from $direction"
+            addBattleEvent(message)
+            BattleSound.playShield()
+            logs += message
             return
         }
 
+        updateBattleStats(robotId, label) { it.copy(hitsTaken = it.hitsTaken + 1) }
+        if (shot != null && shot.shooterId != robotId) {
+            updateBattleStats(shot.shooterId, shot.shooterLabel) { it.copy(hitsLanded = it.hitsLanded + 1) }
+        }
+        val source = shot?.takeIf { it.shooterId != robotId }?.shooterLabel ?: "unknown"
+        val message = "$source hit $label from $direction"
+        addBattleEvent(message)
+        BattleSound.playHit()
+
         val controllerId = assignments[robotId]
         if (controllerId == null) {
-            logs += "Hit $label from $direction; no controller assigned for rumble"
+            logs += "$message; no controller assigned for rumble"
             return
         }
 
@@ -167,7 +209,7 @@ private fun DesktopControlScreen() {
             val rumbled = withContext(Dispatchers.IO) {
                 controllerBackend.rumble(ControllerId(controllerId), strongMagnitude = 1f, weakMagnitude = 0.85f, durationMs = 350)
             }
-            logs += "Hit $label from $direction${if (rumbled) "" else "; rumble unavailable"}"
+            logs += "$message${if (rumbled) "" else "; rumble unavailable"}"
         }
     }
 
@@ -241,6 +283,13 @@ private fun DesktopControlScreen() {
 
     LaunchedEffect(Unit) {
         while (true) {
+            battleClockMs = System.currentTimeMillis()
+            delay(250)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
             val now = System.currentTimeMillis()
             val controllerStates = controllerBackend.poll()
             controllerStates.forEach { state ->
@@ -250,26 +299,43 @@ private fun DesktopControlScreen() {
             val assignmentSnapshot = assignments.toMap()
             val inputSnapshot = gamepadInputs.toMap()
             val controllerStateSnapshot = gamepadStates.toMap()
+            prunePendingShots(now)
             val writes = connectedRobots().mapNotNull { robot ->
                 val assignedController = assignmentSnapshot[robot.id]
                 val input = assignedController?.let { inputSnapshot[it] } ?: DriveInput(0f, 0f)
                 val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }.nextPacket(input, now)
                 packet?.let { robot to it }
             }
-            val attackWrites = mutableListOf<Pair<ConnectedDesktopRobot, ByteArray>>()
+            val attackWrites = mutableListOf<AttackWrite>()
             connectedRobots().forEach { robot ->
                 val state = assignmentSnapshot[robot.id]?.let { controllerStateSnapshot[it] }
-                shieldedRobots[robot.id] = state?.shieldPressed == true
+                val shieldState = shieldStates[robot.id] ?: ShieldState()
+                val shieldPressed = state?.shieldPressed == true
+                val wasShieldPressed = lastShieldPressedByRobot[robot.id] == true
+                if (shieldPressed && !wasShieldPressed && now >= shieldState.readyAtMs) {
+                    val activeUntil = now + SHIELD_ACTIVE_MS
+                    shieldStates[robot.id] = ShieldState(
+                        activeUntilMs = activeUntil,
+                        readyAtMs = activeUntil + SHIELD_RECHARGE_MS,
+                    )
+                    logs += "Shield active for ${robot.label}"
+                    addBattleEvent("${robot.label} shield up")
+                    BattleSound.playShield()
+                }
+                shieldedRobots[robot.id] = (shieldStates[robot.id]?.activeUntilMs ?: 0L) > now
+                lastShieldPressedByRobot[robot.id] = shieldPressed
 
                 val attackPressed = state?.attackPressed == true
                 val wasAttackPressed = lastAttackPressedByRobot[robot.id] == true
                 val lastAttackAt = lastAttackAtByRobot[robot.id] ?: 0L
                 val cooldownReady = now - lastAttackAt >= ATTACK_COOLDOWN_MS
                 if (attackPressed && (!wasAttackPressed || cooldownReady)) {
-                    val packet = KamigamiProtocol.infrared(nextInfraredId, ATTACK_IR_COMMAND)
+                    val shotId = nextInfraredId
+                    val packet = KamigamiProtocol.infrared(shotId, ATTACK_IR_COMMAND)
                     nextInfraredId = if (nextInfraredId >= 255) 1 else nextInfraredId + 1
                     lastAttackAtByRobot[robot.id] = now
-                    attackWrites += robot to packet
+                    pendingShots[shotId] = PendingShot(robot.id, robot.label, now)
+                    attackWrites += AttackWrite(robot = robot, infraredId = shotId, packet = packet)
                 }
                 lastAttackPressedByRobot[robot.id] = attackPressed
             }
@@ -287,22 +353,25 @@ private fun DesktopControlScreen() {
             }
             if (attackWrites.isNotEmpty()) {
                 val results = withContext(Dispatchers.IO) {
-                    attackWrites.map { (robot, packet) ->
+                    attackWrites.map { attack ->
                         async {
-                            robot.label to runCatching {
+                            attack to runCatching {
                                 repeat(2) { repeatIndex ->
-                                    robot.transport.writeCommand(packet)
+                                    attack.robot.transport.writeCommand(attack.packet)
                                     if (repeatIndex == 0) delay(40)
                                 }
                             }
                         }
                     }.awaitAll()
                 }
-                results.forEach { (label, result) ->
+                results.forEach { (attack, result) ->
                     if (result.isSuccess) {
-                        logs += "Attack sent from $label"
+                        updateBattleStats(attack.robot.id, attack.robot.label) { it.copy(shotsFired = it.shotsFired + 1) }
+                        BattleSound.playShoot()
+                        logs += "Attack #${attack.infraredId} sent from ${attack.robot.label}"
                     } else {
-                        logs += "Attack failed for $label: ${result.exceptionOrNull()?.message}"
+                        pendingShots.remove(attack.infraredId)
+                        logs += "Attack failed for ${attack.robot.label}: ${result.exceptionOrNull()?.message}"
                     }
                 }
             }
@@ -548,6 +617,33 @@ private fun DesktopControlScreen() {
             }
         }
 
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Battle")
+            val connectedIds = robots.filter { it.connected }.map { it.advertisement.id.value }.toSet()
+            val rows = battleStats
+                .filterKeys { it in connectedIds }
+                .values
+                .sortedBy { it.label }
+            if (rows.isEmpty()) {
+                Text("No battle stats yet")
+            } else {
+                rows.forEach { stats ->
+                    Text(
+                        "${stats.label} shots=${stats.shotsFired} hits=${stats.hitsLanded} " +
+                            "taken=${stats.hitsTaken} blocks=${stats.blocks}",
+                    )
+                }
+            }
+            robots.filter { it.connected }.forEach { robot ->
+                val id = robot.advertisement.id.value
+                val shield = shieldStates[id] ?: ShieldState()
+                Text("${robot.advertisement.shortLabel()} shield=${shield.label(battleClockMs)}")
+            }
+            battleEvents.takeLast(5).forEach { event ->
+                Text(event)
+            }
+        }
+
         Column(
             modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -644,6 +740,38 @@ private data class ConnectedDesktopRobot(
     val transport: BluezRobotTransport,
     val eventJob: Job?,
 )
+
+private data class AttackWrite(
+    val robot: ConnectedDesktopRobot,
+    val infraredId: Int,
+    val packet: ByteArray,
+)
+
+private data class PendingShot(
+    val shooterId: String,
+    val shooterLabel: String,
+    val sentAtMs: Long,
+)
+
+private data class BattleStats(
+    val label: String,
+    val shotsFired: Int = 0,
+    val hitsLanded: Int = 0,
+    val hitsTaken: Int = 0,
+    val blocks: Int = 0,
+)
+
+private data class ShieldState(
+    val activeUntilMs: Long = 0L,
+    val readyAtMs: Long = 0L,
+) {
+    fun label(nowMs: Long): String =
+        when {
+            activeUntilMs > nowMs -> "active ${((activeUntilMs - nowMs) / 1000f).format1()}s"
+            readyAtMs > nowMs -> "charging ${((readyAtMs - nowMs) / 1000f).format1()}s"
+            else -> "ready"
+        }
+}
 
 private data class DesktopConnectResult(
     val robot: DesktopRobot,
@@ -744,6 +872,9 @@ private fun RobotAdvertisement.shortLabel(): String =
 internal fun Float.format2(): String =
     "%+.2f".format(this)
 
+private fun Float.format1(): String =
+    "%.1f".format(this)
+
 private fun Int.toInfraredDirectionLabel(): String =
     when (this) {
         1 -> "front"
@@ -752,5 +883,38 @@ private fun Int.toInfraredDirectionLabel(): String =
         else -> "direction $this"
     }
 
+private object BattleSound {
+    fun playShoot() = playTone(frequencyHz = 880, durationMs = 80, volume = 0.35)
+
+    fun playHit() = playTone(frequencyHz = 180, durationMs = 180, volume = 0.5)
+
+    fun playShield() = playTone(frequencyHz = 520, durationMs = 120, volume = 0.35)
+
+    private fun playTone(frequencyHz: Int, durationMs: Int, volume: Double) {
+        Thread {
+            runCatching {
+                val sampleRate = 44_100f
+                val sampleCount = (durationMs * sampleRate / 1_000).toInt()
+                val data = ByteArray(sampleCount)
+                for (i in data.indices) {
+                    val angle = 2.0 * Math.PI * i * frequencyHz / sampleRate
+                    data[i] = (kotlin.math.sin(angle) * Byte.MAX_VALUE * volume).toInt().toByte()
+                }
+                val format = javax.sound.sampled.AudioFormat(sampleRate, 8, 1, true, false)
+                javax.sound.sampled.AudioSystem.getSourceDataLine(format).use { line ->
+                    line.open(format)
+                    line.start()
+                    line.write(data, 0, data.size)
+                    line.drain()
+                }
+            }
+        }.start()
+    }
+}
+
 private const val ATTACK_IR_COMMAND = 3
-private const val ATTACK_COOLDOWN_MS = 500L
+private const val ATTACK_COOLDOWN_MS = 1_000L
+private const val SHIELD_ACTIVE_MS = 3_000L
+private const val SHIELD_RECHARGE_MS = 10_000L
+private const val HIT_ATTRIBUTION_WINDOW_MS = 3_000L
+private const val MAX_BATTLE_EVENTS = 50
