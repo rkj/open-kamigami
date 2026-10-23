@@ -1,0 +1,15 @@
+<?xml version="1.0" ?>
+<resources>
+    <color name="page">#101827</color>
+    <color name="surface">#1A2638</color>
+    <color name="ink">#F0F5FF</color>
+    <color name="muted">#B4C3D9</color>
+    <color name="line">#34435A</color>
+    <color name="primary">#A8C5FF</color>
+    <color name="on_primary">#102B58</color>
+    <color name="soft">#2B3D58</color>
+    <color name="disabled">#233044</color>
+    <color name="disabled_ink">#8D9DB4</color>
+    <color name="danger">#FFB4AE</color>
+    <color name="danger_soft">#582D32</color>
+</resources>

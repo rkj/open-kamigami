@@ -3,9 +3,6 @@ package openkamigami.controller
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -16,10 +13,12 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.content.res.Configuration
+import android.view.WindowInsetsController
+import android.view.WindowInsets
+import android.widget.LinearLayout
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -35,19 +34,27 @@ import openkamigami.control.DriveCommandLimiter
 import openkamigami.control.DriveInput
 import openkamigami.protocol.EyeColor
 import openkamigami.protocol.KamigamiProtocol
-import openkamigami.protocol.toHexString
 import openkamigami.session.LightShowSession
 import openkamigami.session.RobotHandle
 import openkamigami.session.SmokeTestSession
 import openkamigami.transport.AndroidRobotTransport
 import openkamigami.transport.RobotAdvertisement
+import openkamigami.transport.RobotTransport
 import openkamigami.transport.RobotEvent
 
-class MainActivity : Activity(), CoroutineScope by MainScope() {
-    private lateinit var transport: AndroidRobotTransport
+open class MainActivity : Activity(), CoroutineScope by MainScope() {
+    private lateinit var transport: RobotTransport
     private lateinit var session: SmokeTestSession
-    private lateinit var logView: TextView
-    private lateinit var battleView: TextView
+    private lateinit var root: View
+    private lateinit var drivePad: DrivePadView
+    private lateinit var scanButton: Button
+    private lateinit var connectButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var shieldButton: Button
+    private var connected = false
+    private var busy = false
+    private var stopping = false
+    private var operationJob: Job? = null
     private lateinit var toneGenerator: ToneGenerator
     private var discovered: RobotAdvertisement? = null
     private var eventJob: Job? = null
@@ -66,14 +73,16 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private var hitsTaken = 0
     private var blocks = 0
 
+    protected open fun createTransport(): RobotTransport = AndroidRobotTransport(this)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
-        transport = AndroidRobotTransport(this)
+        transport = createTransport()
         session = SmokeTestSession(transport)
-        setContentView(buildView())
+        setContentView(R.layout.controller)
+        bindView()
         updateBattleView()
-        requestNeededPermissions()
         eventJob = launch {
             transport.events.collect(::handleRobotEvent)
         }
@@ -102,6 +111,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     override fun onPause() {
+        drivePad.release()
         coroutineContext.cancelChildren()
         sendStopDrive()
         super.onPause()
@@ -120,7 +130,10 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus && ::transport.isInitialized) sendStopDrive()
+        if (!hasFocus && ::transport.isInitialized) {
+            if (::drivePad.isInitialized) drivePad.release()
+            sendStopDrive()
+        }
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -185,7 +198,20 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private fun handleRobotEvent(event: RobotEvent) {
         when (event) {
             is RobotEvent.InfraredReceived -> handleInfraredHit(event)
-            else -> appendLog(event.toString())
+            is RobotEvent.Disconnected -> {
+                connected = false
+                drivePad.release()
+                showStatus(R.string.disconnected, R.string.connection_lost)
+                updateControls()
+            }
+            is RobotEvent.Failure -> {
+                connected = false
+                drivePad.release()
+                showStatus(R.string.disconnected, R.string.control_error)
+                updateControls()
+                appendLog(event.message)
+            }
+            else -> Unit
         }
     }
 
@@ -210,180 +236,239 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         appendLog("Hit from ${infrared.direction.toInfraredDirectionLabel()}")
     }
 
-    private fun buildView(): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+    private fun bindView() {
+        root = findViewById(R.id.controller_root)
+        drivePad = findViewById(R.id.drive_pad)
+        scanButton = findViewById(R.id.scan)
+        connectButton = findViewById(R.id.connect)
+        stopButton = findViewById(R.id.stop)
+        shieldButton = findViewById(R.id.shield)
+        // Apply bars and cutouts to the whole screen, including the fixed stop footer.
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         }
-        val scan = Button(this).apply {
-            text = "Scan"
-            setOnClickListener { scanForRobot() }
+        root.setOnApplyWindowInsetsListener { view, insets ->
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
         }
-        val connect = Button(this).apply {
-            text = "Connect + blue eyes"
-            setOnClickListener { connectAndSetEyes() }
+        val light = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+        if (Build.VERSION.SDK_INT >= 30) {
+            val appearance = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) appearance else 0, appearance)
+        } else if (Build.VERSION.SDK_INT >= 27) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility.let {
+                if (light) it or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else it and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            }
         }
-        val stop = Button(this).apply {
-            text = "Stop + disconnect"
-            setOnClickListener { launch { session.stopAndDisconnect(); appendLog("Stopped and disconnected") } }
+        if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            findViewById<View>(R.id.tagline).visibility = View.GONE
+            findViewById<View>(R.id.drive_hint).visibility = View.GONE
+            findViewById<LinearLayout>(R.id.drive_body).orientation = LinearLayout.HORIZONTAL
+            drivePad.layoutParams = LinearLayout.LayoutParams(0, (160 * resources.displayMetrics.density).toInt(), 1f)
+            findViewById<View>(R.id.battle_panel).layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            findViewById<LinearLayout>(R.id.battle_actions).orientation = LinearLayout.VERTICAL
+            for (id in listOf(R.id.shoot, R.id.shield)) {
+                findViewById<View>(id).layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (8 * resources.displayMetrics.density).toInt()
+                }
+            }
         }
-        val rainbow = Button(this).apply {
-            text = "Rainbow"
-            setOnClickListener { runRainbow() }
-        }
-        val flash = Button(this).apply {
-            text = "Flash"
-            setOnClickListener { runFlash() }
-        }
-        val battleControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(Button(this@MainActivity).apply {
-                text = "Shoot"
-                setOnClickListener { setAttackPressed(true); setAttackPressed(false) }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(Button(this@MainActivity).apply {
-                text = "Shield"
-                setOnClickListener { setShieldPressed(true); setShieldPressed(false) }
-            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        val drivePad = DrivePadView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                360,
-            )
-            onInput = ::sendDriveInput
-        }
-        val driveHint = TextView(this).apply {
-            text = "Drive: touch pad or connected Android gamepad left stick"
-            textSize = 14f
-        }
-        battleView = TextView(this).apply {
-            textSize = 14f
-        }
-        logView = TextView(this).apply {
-            text = "Open Kamigami Android smoke test\n"
-            textSize = 14f
-        }
-        val scroll = ScrollView(this).apply {
-            addView(logView)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            )
-        }
-        root.addView(scan)
-        root.addView(connect)
-        root.addView(rainbow)
-        root.addView(flash)
-        root.addView(driveHint)
-        root.addView(drivePad)
-        root.addView(battleControls)
-        root.addView(battleView)
-        root.addView(stop)
-        root.addView(scroll)
-        return root
+        root.requestApplyInsets()
+        scanButton.setOnClickListener { scanWithPermissions() }
+        connectButton.setOnClickListener { connectAndSetEyes() }
+        stopButton.setOnClickListener { stopAndDisconnect() }
+        findViewById<Button>(R.id.rainbow).setOnClickListener { runLightShow(rainbow = true) }
+        findViewById<Button>(R.id.flash).setOnClickListener { runLightShow(rainbow = false) }
+        findViewById<Button>(R.id.shoot).setOnClickListener { setAttackPressed(true); setAttackPressed(false) }
+        shieldButton.setOnClickListener { setShieldPressed(true); setShieldPressed(false) }
+        drivePad.onInput = ::sendDriveInput
+        updateControls()
     }
 
-    private fun requestNeededPermissions() {
-        val permissions = buildList {
-            if (Build.VERSION.SDK_INT >= 31) {
-                add(Manifest.permission.BLUETOOTH_SCAN)
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                add(Manifest.permission.ACCESS_FINE_LOCATION)
-            }
-        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (permissions.isNotEmpty()) {
+    private fun showStatus(title: Int, hint: Int) {
+        findViewById<TextView>(R.id.connection_status).setText(title)
+        findViewById<TextView>(R.id.connection_hint).apply {
+            setText(hint)
+            visibility = if (connected && hint == R.string.connected_hint) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun updateControls() {
+        val ready = connected && !busy && !stopping
+        scanButton.isEnabled = !connected && !busy && !stopping
+        connectButton.isEnabled = discovered != null && !connected && !busy && !stopping
+        stopButton.isEnabled = (connected || busy) && !stopping
+        findViewById<View>(R.id.connection_actions).visibility = if (connected) View.GONE else View.VISIBLE
+        stopButton.setText(if (stopping) R.string.stopping else R.string.stop_disconnect)
+        if (!ready) drivePad.release()
+        drivePad.isEnabled = ready
+        drivePad.invalidate()
+        for (id in listOf(R.id.shoot, R.id.shield, R.id.rainbow, R.id.flash)) {
+            findViewById<View>(id).isEnabled = ready
+        }
+        updateBattleView()
+    }
+
+    private fun neededPermissions(): List<String> = buildList {
+        if (Build.VERSION.SDK_INT >= 31) {
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+        } else add(Manifest.permission.ACCESS_FINE_LOCATION)
+    }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+    private fun scanWithPermissions() {
+        val permissions = neededPermissions()
+        if (permissions.isEmpty()) scanForRobot() else {
+            showStatus(R.string.disconnected, if (Build.VERSION.SDK_INT >= 31)
+                R.string.permission_hint else R.string.location_permission_hint)
             requestPermissions(permissions.toTypedArray(), 100)
         }
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 100) return
+        if (neededPermissions().isEmpty()) scanForRobot() else {
+            showStatus(R.string.disconnected, if (Build.VERSION.SDK_INT >= 31)
+                R.string.permission_denied else R.string.location_permission_denied)
+        }
+    }
+
     private fun scanForRobot() {
-        launch {
-            appendLog("Scanning for robot...")
-            val result = try {
-                withTimeoutOrNull(10_000) { transport.scan().first() }
+        if (busy || connected || stopping) return
+        discovered = null
+        busy = true
+        findViewById<TextView>(R.id.robot_name).setText(R.string.find_robot)
+        showStatus(R.string.scanning, R.string.scan_progress)
+        updateControls()
+        operationJob = launch {
+            try {
+                discovered = withTimeoutOrNull(10_000) { transport.scan().first() }
+                findViewById<TextView>(R.id.robot_name).text = discovered?.name ?: getString(R.string.find_robot)
+                showStatus(R.string.disconnected, if (discovered == null) R.string.no_robot else R.string.found_hint)
             } catch (error: kotlinx.coroutines.CancellationException) {
+                showStatus(R.string.disconnected, R.string.scan_hint)
                 throw error
             } catch (error: Exception) {
-                appendLog("Cannot scan: ${error.message}. Check Bluetooth and app permissions.")
-                requestNeededPermissions()
-                return@launch
+                appendLog("Scan failed: ${error.message}")
+                showStatus(R.string.disconnected, R.string.scan_error)
+            } finally {
+                busy = false
+                updateControls()
             }
-            discovered = result
-            appendLog(
-                if (result == null) {
-                    "No robot found in 10 seconds"
-                } else {
-                    "Found ${result.name ?: "robot"} at ${result.id.value} RSSI=${result.rssi}"
-                },
-            )
         }
     }
 
     private fun connectAndSetEyes() {
-        val robot = discovered
-        if (robot == null) {
-            appendLog("Scan first; no robot selected")
-            return
-        }
-        launch {
-            appendLog("Connecting to ${robot.id.value}")
-            runCatching {
+        val robot = discovered ?: return
+        if (busy || connected || stopping) return
+        busy = true
+        showStatus(R.string.connecting, R.string.scan_progress)
+        updateControls()
+        operationJob = launch {
+            try {
                 session.connectAndSetEyeColor(robot.id, EyeColor(0, 128, 255))
-            }.onSuccess {
-                appendLog("Wrote ${KamigamiProtocol.eyeColor(EyeColor(0, 128, 255)).toHexString()}")
-            }.onFailure {
-                appendLog("Failed: ${it.message}")
+                connected = true
+                showStatus(R.string.connected, R.string.connected_hint)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                showStatus(R.string.disconnected, R.string.connect_error)
+                throw error
+            } catch (error: Exception) {
+                appendLog("Connection failed: ${error.message}")
+                showStatus(R.string.disconnected, R.string.connect_error)
+            } finally {
+                busy = false
+                updateControls()
             }
         }
     }
 
-    private fun runRainbow() {
-        val robot = discovered
-        if (robot == null) {
-            appendLog("Scan and connect first; no robot selected")
-            return
-        }
-        launch {
-            runCatching {
-                LightShowSession(listOf(robot.handle()), ::appendLog)
-                    .rainbow(repeatsPerColor = 3, periodMs = 2_000, reconnectAttempts = 1)
-            }.onFailure {
-                appendLog("Rainbow failed: ${it.message}")
+    private fun runLightShow(rainbow: Boolean) {
+        val robot = discovered ?: return
+        if (!connected || busy || stopping) return
+        sendStopDrive()
+        busy = true
+        showStatus(R.string.connected, R.string.light_running)
+        updateControls()
+        operationJob = launch {
+            try {
+                val lights = LightShowSession(listOf(robot.handle()), ::appendLog)
+                if (rainbow) lights.rainbow(repeatsPerColor = 3, periodMs = 2_000, reconnectAttempts = 1)
+                else lights.flash(flashes = 5, intervalMs = 1_000, reconnectAttempts = 1)
+                connected = true
+                showStatus(R.string.connected, R.string.connected_hint)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                showStatus(if (connected) R.string.connected else R.string.disconnected,
+                    if (connected) R.string.connected_hint else R.string.scan_hint)
+                throw error
+            } catch (error: Exception) {
+                appendLog("Light effect failed: ${error.message}")
+                showStatus(if (connected) R.string.connected else R.string.disconnected, R.string.light_error)
+            } finally {
+                busy = false
+                updateControls()
             }
         }
     }
 
-    private fun runFlash() {
-        val robot = discovered
-        if (robot == null) {
-            appendLog("Scan and connect first; no robot selected")
-            return
-        }
+    private fun stopAndDisconnect() {
+        if (stopping) return
+        stopping = true
+        drivePad.release()
+        val pending = operationJob
+        pending?.cancel()
+        updateControls()
         launch {
-            runCatching {
-                LightShowSession(listOf(robot.handle()), ::appendLog)
-                    .flash(flashes = 5, intervalMs = 1_000, reconnectAttempts = 1)
-            }.onFailure {
-                appendLog("Flash failed: ${it.message}")
+            try {
+                pending?.join()
+                session.stopAndDisconnect()
+                showStatus(R.string.disconnected, R.string.stopped)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Disconnect failed: ${error.message}")
+                showStatus(R.string.disconnected, R.string.stop_error)
+            } finally {
+                connected = false
+                discovered = null
+                busy = false
+                stopping = false
+                findViewById<TextView>(R.id.robot_name).setText(R.string.find_robot)
+                updateControls()
             }
         }
     }
 
     private fun sendDriveInput(input: DriveInput) {
+        if (!connected || ((busy || stopping) && (input.forward != 0f || input.turn != 0f))) return
         val packet = driveLimiter.nextPacket(input, System.currentTimeMillis()) ?: return
         launch {
             runCatching {
                 transport.writeCommand(packet)
             }.onFailure {
                 appendLog("Drive failed: ${it.message}")
+                connected = false
+                showStatus(R.string.disconnected, R.string.control_error)
+                updateControls()
             }
         }
     }
 
     private fun setAttackPressed(pressed: Boolean) {
+        if (!connected || busy || stopping) { attackPressed = false; return }
         val now = System.currentTimeMillis()
         val cooldownReady = now - lastAttackAt >= ATTACK_COOLDOWN_MS
         if (pressed && (!attackPressed || cooldownReady)) {
@@ -394,6 +479,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     private fun setShieldPressed(pressed: Boolean) {
+        if (!connected || busy || stopping) { shieldInputPressed = false; return }
         val now = System.currentTimeMillis()
         if (pressed && !shieldInputPressed && now >= shieldReadyAt) {
             shieldActiveUntil = now + SHIELD_ACTIVE_MS
@@ -423,24 +509,24 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
                 appendLog("Attack sent")
             }.onFailure {
                 appendLog("Attack failed: ${it.message}")
+                connected = false
+                showStatus(R.string.disconnected, R.string.control_error)
+                updateControls()
             }
         }
     }
 
     private fun updateBattleView() {
-        if (!::battleView.isInitialized) return
+        if (!::root.isInitialized) return
         val now = System.currentTimeMillis()
-        runOnUiThread {
-            battleView.text = "Battle: shots=$shotsFired hits taken=$hitsTaken blocks=$blocks shield=${shieldLabel(now)}"
+        findViewById<TextView>(R.id.battle_counts).text = getString(R.string.battle_counts, shotsFired, hitsTaken, blocks)
+        findViewById<TextView>(R.id.shield_status).text = when {
+            shieldActiveUntil > now -> getString(R.string.shield_active, ((shieldActiveUntil - now) / 1000f).format1())
+            shieldReadyAt > now -> getString(R.string.shield_charging, ((shieldReadyAt - now) / 1000f).format1())
+            else -> getString(R.string.shield_ready)
         }
+        shieldButton.isEnabled = connected && !busy && !stopping && now >= shieldReadyAt
     }
-
-    private fun shieldLabel(nowMs: Long): String =
-        when {
-            shieldActiveUntil > nowMs -> "active ${((shieldActiveUntil - nowMs) / 1000f).format1()}s"
-            shieldReadyAt > nowMs -> "charging ${((shieldReadyAt - nowMs) / 1000f).format1()}s"
-            else -> "ready"
-        }
 
     private fun playShootSound() {
         toneGenerator.startTone(ToneGenerator.TONE_DTMF_1, 80)
@@ -484,9 +570,8 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         RobotHandle(id, "${name ?: "robot"}:${id.value.substringAfterLast(':')}", transport)
 
     private fun appendLog(message: String) {
-        runOnUiThread {
-            logView.append("$message\n")
-        }
+        // Packet/debug details belong in Logcat, not in the driving interface.
+        android.util.Log.d("OpenKamigami", message)
     }
 
     private fun MotionEvent.centeredAxis(axis: Int): Float {
@@ -516,59 +601,3 @@ private const val SHIELD_ACTIVE_MS = 3_000L
 private const val SHIELD_RECHARGE_MS = 10_000L
 private const val HIT_DEDUPE_WINDOW_MS = 3_000L
 private const val TRIGGER_THRESHOLD = 0.55f
-
-private class DrivePadView(context: android.content.Context) : View(context) {
-    var onInput: (DriveInput) -> Unit = {}
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var knobX = 0f
-    private var knobY = 0f
-
-    override fun performClick(): Boolean {
-        super.performClick()
-        return true
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val centerX = width / 2f
-        val centerY = height / 2f
-        val radius = kotlin.math.min(width, height) * 0.35f
-        if (knobX == 0f && knobY == 0f) {
-            knobX = centerX
-            knobY = centerY
-        }
-        paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(32, 36, 42)
-        canvas.drawCircle(centerX, centerY, radius, paint)
-        paint.color = Color.rgb(0, 128, 255)
-        canvas.drawCircle(knobX, knobY, radius * 0.24f, paint)
-    }
-
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val centerX = width / 2f
-        val centerY = height / 2f
-        val radius = kotlin.math.min(width, height) * 0.35f
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN,
-            MotionEvent.ACTION_MOVE,
-            -> {
-                val dx = ((event.x - centerX) / radius).coerceIn(-1f, 1f)
-                val dy = ((event.y - centerY) / radius).coerceIn(-1f, 1f)
-                knobX = centerX + dx * radius
-                knobY = centerY + dy * radius
-                onInput(DriveInput(forward = -dy, turn = dx))
-                invalidate()
-            }
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL,
-            -> {
-                knobX = centerX
-                knobY = centerY
-                onInput(DriveInput(0f, 0f))
-                if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
-                invalidate()
-            }
-        }
-        return true
-    }
-}

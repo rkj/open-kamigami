@@ -14,7 +14,7 @@ kotlin {
             jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         }
         namespace = "openkamigami.shared"
-        compileSdk = 36
+        compileSdk = 37
         minSdk = 23
     }
 

@@ -39,7 +39,7 @@ as decisions instead of silently baking them into code.
 - [x] Define platform-neutral `RobotTransport`.
 - [x] Define platform-neutral controller IDs and controller-to-robot
   assignments.
-- [ ] Add fake in-memory transport for tests and UI development.
+- [x] Add fake Android in-memory transport for instrumentation UI tests.
 - [x] Add command scheduler with rate limiting and stop-on-idle behavior.
 
 ## Phase 2: Dual Hardware Smoke Test
@@ -69,8 +69,8 @@ as decisions instead of silently baking them into code.
 
 ## Phase 3: Android MVP
 
-- [ ] Expand Android app from smoke-test shell.
-- [ ] Request Android 12+ Bluetooth permissions.
+- [x] Expand Android app from smoke-test shell with phone-sized controls, insets and fixed Stop.
+- [x] Request Android 12+ Bluetooth permissions when scanning, with denial guidance.
 - [ ] Request legacy location permission only where required for scanning.
 - [ ] Enforce one active Android robot session.
 - [x] Enable robot notification characteristic.
@@ -128,7 +128,8 @@ as decisions instead of silently baking them into code.
 
 ## Phase 6: Local Builds And Docs
 
-- [ ] Replace development UI with independent project branding.
+- [x] Replace Android development UI with Open Kamigami branding and an original launcher icon.
+- [ ] Replace desktop development UI with independent project branding.
 - [ ] Add onboarding for permissions and Bluetooth troubleshooting.
 - [ ] Add hardware compatibility notes.
 - [ ] Add contributor guide.
