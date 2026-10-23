@@ -21,11 +21,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - uses: android-actions/setup-android@v3
         with:
+          cmdline-tools-version: '16111833'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install Android SDK and Linux packaging tools
         run: |
-          sdkmanager 'platforms;android-37' 'build-tools;37.0.0'
+          android sdk install platforms/android-37.0
+          android sdk install build-tools/37.0.0
           sudo apt-get update
           sudo apt-get install --yes fakeroot
       - name: Test and build both platforms
