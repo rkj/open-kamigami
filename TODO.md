@@ -149,8 +149,10 @@ as decisions instead of silently baking them into code.
 The maintainer requested GitHub and Play Store distribution and an Android/Linux
 architecture review for family play. This supersedes the original local-only
 distribution scope below. Keep the independent controller separate from the APK
-patcher. Start with a family test, prepare CI and reproducible packages, and track
-Play account, signing, audience/privacy, and hardware checks in `docs/release.md`.
+patcher. The maintainer subsequently confirmed a public app is intended and a
+Play developer account already exists. Prepare CI and reproducible packages;
+complete hardware testing before public rollout. Track Console access, signing,
+audience/privacy, and hardware checks in `docs/release.md`.
 
 ### 2026-05-25: Recommended Architecture
 
