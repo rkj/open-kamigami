@@ -3,6 +3,10 @@
 Destination: public Google Play release. The maintainer has an existing developer
 account. This draft is not a submitted listing or a statement of Play approval.
 
+The maintainer has supplied the support/privacy email separately for Play use.
+The maintainer will handle Play Console directly; do not interact with a browser
+for this release unless explicitly asked.
+
 ## App title
 
 Open Kamigami
@@ -36,7 +40,7 @@ rights holders. Product names describe compatibility.
 
 ## Required publisher inputs
 
-- Public developer name and support email.
+- Public developer name. Enter the separately supplied support email in Console.
 - Actual audience age groups, including whether children and parents are both
   intended audiences. Do not infer these Console declarations from this draft.
 - Public privacy-policy hosting and a privacy inquiry contact.

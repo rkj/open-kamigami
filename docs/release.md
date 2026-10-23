@@ -9,6 +9,8 @@ and that a Google Play developer account already exists. Account registration is
 therefore not an outstanding task. Console access, the app record, production
 eligibility, upload signing, and release checks still need verification. Use
 [the listing draft](play-store-listing.md) when preparing the Console entry.
+The support/privacy email has been supplied separately for Play use. The maintainer
+will handle Play Console directly; browser interaction requires an explicit request.
 
 ## Reproduce the build
 
