@@ -14,6 +14,18 @@ and gamepads. It remains a development controller pending release checks.
 It does not include the original Android APK, decompiled source, firmware files,
 graphics, sounds, or other proprietary assets.
 
+## Downloads
+
+The [development preview release](https://github.com/rkj/open-kamigami/releases/tag/v0.1.0-preview.1)
+contains an installable Android APK, a portable Linux x86_64 app with Java bundled,
+and SHA-256 checksums. The repository is currently private, so GitHub access is
+required to download them. The APK uses development signing; this is not a Play
+Store release or a fully validated production build.
+
+For the portable Linux app, extract the archive and launch
+`OpenKamigami/bin/OpenKamigami`. The existing local copy is built with
+`scripts/package-linux`. From source, launch with `./run.sh`.
+
 See [the architecture review](docs/architecture-review.md) for findings and remaining
 work, and [the release guide](docs/release.md) for reproducible builds, GitHub CI,
 Linux packaging, and Google Play requirements.
@@ -28,6 +40,13 @@ See [docs/architecture.md](docs/architecture.md) for the proposed app
 architecture, platform strategy, tradeoffs, and product direction. See
 [TODO.md](TODO.md) for the phased implementation checklist and pending
 decisions.
+
+The architecture is implemented with a shared Kotlin protocol/control layer,
+native Android Bluetooth and touch/gamepad input, and Linux BlueZ plus SDL gamepad
+input. The current Android UI uses native widgets; Linux uses Compose Material.
+The screens are basic development interfaces. A polished shared visual design is
+still planned. Android provides on-screen driving and Shoot/Shield buttons;
+Linux driving currently requires a gamepad.
 
 ## Local Smoke Test
 
