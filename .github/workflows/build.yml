@@ -30,6 +30,8 @@ jobs:
           android sdk install build-tools/37.0.0
           sudo apt-get update
           sudo apt-get install --yes fakeroot
+      - name: Test Play publishing safeguards
+        run: python3 -m unittest discover -s scripts/play -p 'test_*.py'
       - name: Test and build both platforms
         run: ./gradlew :shared:jvmTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest :androidApp:bundleRelease :desktopApp:packageDeb
       - name: Package portable Linux app

@@ -4,14 +4,6 @@ Reviewed 2026-10-22. Publish this independently written controller repository,
 not the parent APK patcher or its local APKs, assets, firmware, or signing keys.
 The existing GitHub remote is `git@github.com:rkj/open-kamigami.git`.
 
-The maintainer has confirmed that the intended destination is a **public app**
-and that a Google Play developer account already exists. Account registration is
-therefore not an outstanding task. Console access, the app record, production
-eligibility, upload signing, and release checks still need verification. Use
-[the listing draft](play-store-listing.md) when preparing the Console entry.
-The support/privacy email has been supplied separately for Play use. The maintainer
-will handle Play Console directly; browser interaction requires an explicit request.
-
 ## Reproduce the build
 
 Use JDK 21, the checked-in Gradle wrapper, Android SDK platform 37.0 and build tools
@@ -46,11 +38,6 @@ Outputs (ignored by Git):
   Debian/Ubuntu packaging does not imply SteamOS compatibility. On other Linux
   distributions use `./run.sh` with a suitable JDK; validate native controller
   libraries and graphics support on each intended device.
-
-GitHub Actions runs these checks on pushes to main and pull requests and keeps
-test builds as workflow artifacts. These are development builds, not a public
-GitHub release or a Play production release. CI has no signing credentials and
-does not publish to Play.
 
 ## First family test
 
