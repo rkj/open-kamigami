@@ -44,8 +44,7 @@ rights holders. Product names describe compatibility.
 - Actual audience age groups, including whether children and parents are both
   intended audiences. Do not infer these Console declarations from this draft.
 - Public privacy-policy hosting and a privacy inquiry contact.
-- Confirmation of the permanent application ID before creating the app record.
-  The current code uses `openkamigami.controller`.
+- The confirmed permanent application ID is `me.kamyk.openkamigami`.
 - Existing upload key location, or the choice to create a new upload key for
   this new app. Keep all signing secrets out of chat and Git.
 

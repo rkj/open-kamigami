@@ -96,8 +96,8 @@ Never paste passwords into issues, chat, or committed files.
 
 Before the first upload:
 
-- Confirm the permanent application ID (`openkamigami.controller` currently),
-  developer identity, and store title. Set a release version name and increase
+- Use the confirmed application ID `me.kamyk.openkamigami` and confirm the
+  developer identity and store title. Set a release version name and increase
   `versionCode` on every subsequent Play upload.
 - Finish developer-account verification and create the app in Play Console.
 - Supply an original launcher/store icon, feature graphic, phone screenshots,
