@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import urllib.error
 import urllib.request
@@ -43,6 +44,25 @@ class PlayAPI:
             except (ValueError, AttributeError):
                 message = "Request rejected"
             raise PlayError(f"Google Play HTTP {error.code}: {str(message)[:500]}", status=error.code) from None
+        except (urllib.error.URLError, TimeoutError) as error:
+            message = "Google Play request did not complete"
+            if url.endswith(":commit"):
+                message = "Play commit result is unknown; inspect the track before retrying"
+            raise PlayError(message + f" ({type(error).__name__})") from None
+
+
+def discard(api, url, release_committed=False):
+    primary = sys.exc_info()[1]
+    try:
+        api.request("DELETE", url)
+    except PlayError as error:
+        if error.status == 404:
+            return  # Already invalidated, expired, or committed.
+        detail = "Release was committed; " if release_committed else ""
+        detail += f"could not discard this workflow's edit: {error}"
+        if primary is not None:
+            detail = f"{primary}; additionally, {detail}"
+        raise PlayError(detail) from primary
 
 
 def run(api, operation, metadata=None, bundle=None):
@@ -64,9 +84,12 @@ def run(api, operation, metadata=None, bundle=None):
         if TRACK not in {t["track"] for t in tracks}:
             raise PlayError("Expected internal testing track qa is absent; inspect Play track configuration before publishing")
         uploaded = api.request("POST", UPLOAD + f"/{edit}/bundles?uploadType=media", bundle, media=True)
+        if uploaded.get("sha256") != metadata["sha256"]:
+            raise PlayError("Play stored an unexpected bundle digest")
         version = str(uploaded["versionCode"])
         if version != str(metadata["versionCode"]):
             raise PlayError("Play returned an unexpected version code")
+        # This explicit internal release replaces that track's release list.
         api.request("PUT", url + "/tracks/" + TRACK,
                     {"track": TRACK, "releases": [{"versionCodes": [version], "status": "completed"}]})
         api.request("POST", url + ":validate")
@@ -86,14 +109,10 @@ def run(api, operation, metadata=None, bundle=None):
                 raise PlayError("Commit returned success but the new internal release was not verified; inspect before retrying")
             print("New version verified in a fresh Play edit")
         finally:
-            api.request("DELETE", check_url)
+            discard(api, check_url, release_committed=True)
     finally:
         if not committed:
-            try:
-                api.request("DELETE", url)
-            except PlayError as error:
-                if error.status != 404:
-                    raise PlayError(f"Could not discard this workflow's edit: {error}") from error
+            discard(api, url)
 
 
 def main():

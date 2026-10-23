@@ -1,3 +1,5 @@
+import contextlib
+import io
 import hashlib
 import unittest
 from publish import BASE, PACKAGE, TRACK, PlayError, run
@@ -20,7 +22,7 @@ class FakeAPI:
         if "/bundles?" in url:
             if self.fail_upload:
                 raise PlayError("Synthetic upload failure", 400)
-            return {"versionCode": 3}
+            return {"versionCode": 3, "sha256": hashlib.sha256(b"synthetic signed-bundle fixture").hexdigest()}
         if method == "GET" and "/tracks/" in url:
             return {"track": self.track, "releases": [{"status": "completed", "versionCodes": ["3"]}]}
         return {}
@@ -28,6 +30,9 @@ class FakeAPI:
 
 class PublishingSafetyTest(unittest.TestCase):
     def setUp(self):
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
         self.bundle = b"synthetic signed-bundle fixture"
         self.metadata = {"package": PACKAGE, "versionCode": 3, "sha256": hashlib.sha256(self.bundle).hexdigest()}
 
@@ -73,6 +78,19 @@ class PublishingSafetyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(api, "publish-internal", self.metadata, b"different artifact")
         self.assertEqual(api.calls, [])
+
+    def test_wrong_uploaded_digest_never_updates_or_commits(self):
+        class WrongDigest(FakeAPI):
+            def request(self, method, url, body=None, media=False):
+                result = super().request(method, url, body, media)
+                if "/bundles?" in url:
+                    result["sha256"] = "0" * 64
+                return result
+        api = WrongDigest()
+        with self.assertRaises(PlayError):
+            run(api, "publish-internal", self.metadata, self.bundle)
+        self.assertFalse(any(c[0] == "PUT" or c[1].endswith(":commit") for c in api.calls))
+        self.assertEqual(api.calls[-1][0], "DELETE")
 
     def test_wrong_package_rejected_before_any_api_request(self):
         api = FakeAPI()
