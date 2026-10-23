@@ -63,7 +63,7 @@ this review still need the following real-device checks:
   removal, disconnect, and app exit. A severed radio link cannot deliver a stop;
   verify the robot firmware's own behavior when the link drops.
 - Disable Bluetooth, deny permission, turn the robot off during connection,
-  reconnect, and repeat. Check Android 6–11 and Android 12–16 permission paths.
+  reconnect, and repeat. Check Android 7–11 and Android 12–16 permission paths.
   Confirm robot discovery with `neverForLocation`, which Android documents may
   filter some BLE advertisements.
 - Use Android touch controls without a gamepad; verify Shoot and Shield too.
@@ -130,3 +130,9 @@ Official references:
 - [Personal-account testing requirements](https://support.google.com/googleplay/android-developer/answer/14151465)
 - [Target audience and content](https://support.google.com/googleplay/android-developer/answer/9867159)
 - [Bluetooth permissions](https://developer.android.com/develop/connectivity/bluetooth/bt-permissions)
+
+## Play automatic protection compatibility
+
+The application minimum SDK is 24 (Android 7.0) because Play Console rejected
+the original SDK-23 bundle when automatic protection was enabled. Replacement
+uploads start at version code 2; keep the same recorded upload-signing identity.
