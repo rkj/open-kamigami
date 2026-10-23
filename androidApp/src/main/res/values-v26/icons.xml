@@ -1,0 +1,4 @@
+<?xml version="1.0" ?>
+<resources>
+    <item name="app_icon" type="drawable">@mipmap/ic_launcher</item>
+</resources>

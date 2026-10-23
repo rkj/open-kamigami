@@ -23,7 +23,7 @@ and battle rules; a UI rewrite is not necessary for a first family test.
 - Linux: multiple robot transports, controller assignments, gamepad driving,
   battery reads, light shows, local IR battle scoring, and synthetic sound.
 - Common tests cover protocol bytes, clamping, arcade mapping, and stop release.
-- Android targets API 36 with minimum API 23. JVM bytecode is now pinned to Java
+- Android now targets API 37 with minimum API 24. JVM bytecode is now pinned to Java
   17, avoiding accidental dependence on whichever JDK built the desktop app.
 - A Debian desktop package and GitHub CI build are configured.
 
@@ -69,10 +69,10 @@ The current application remains a development controller. Priorities are:
 4. Add lifecycle ownership for BlueZ connections and background scopes so removed
    robot sessions close D-Bus resources. Current disconnect stops notifications
    and disconnects the robot but retains the transport's bus connection.
-5. Polish Android screen sizing/insets, permission-denial guidance, robot
-   selection, accessibility, and a persistent emergency-stop affordance. The
-   present layout is diagnostic and needs small-screen testing. Desktop currently
-   relies on a gamepad for driving; keyboard driving is still a roadmap item.
+5. Android phone sizing/insets, permission guidance, light/dark styling and a
+   fixed Stop control were implemented on 2026-10-23. Multi-robot selection and
+   broader accessibility review remain separate work. Desktop currently relies
+   on a gamepad for driving; keyboard driving is still a roadmap item.
 6. Finish store identity, privacy disclosure, child audience review, screenshots,
    upload signing, and testing-account requirements. Linux needs a clean-machine
    package install test and separate Steam Deck validation; a Debian package

@@ -25,11 +25,11 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Install Android SDK and Linux packaging tools
         run: |
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          sdkmanager 'platforms/android-37.0' 'build-tools/37.0.0'
           sudo apt-get update
           sudo apt-get install --yes fakeroot
       - name: Test and build both platforms
-        run: ./gradlew :shared:jvmTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:bundleRelease :desktopApp:packageDeb
+        run: ./gradlew :shared:jvmTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest :androidApp:bundleRelease :desktopApp:packageDeb
       - name: Package portable Linux app
         run: scripts/package-linux
       - uses: actions/upload-artifact@v4

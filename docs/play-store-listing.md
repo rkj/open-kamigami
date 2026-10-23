@@ -50,7 +50,8 @@ rights holders. Product names describe compatibility.
 
 ## Assets and declarations still to complete
 
-- Independently drawn launcher/store icon and feature graphic.
+- The original robot launcher mark is in [assets/app-icon.svg](assets/app-icon.svg).
+  Export at 512 × 512 for the Play icon; a feature graphic remains to be prepared.
 - Screenshots captured from the actual release app on a phone.
 - Privacy policy available both publicly and from within the Android app.
 - Data safety, content rating, target audience, app access, and ads declarations

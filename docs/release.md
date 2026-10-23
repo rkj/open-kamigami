@@ -14,8 +14,8 @@ will handle Play Console directly; browser interaction requires an explicit requ
 
 ## Reproduce the build
 
-Use JDK 21, the checked-in Gradle wrapper, Android SDK platform 36 and build tools
-36.0.0. Set `ANDROID_HOME` to your SDK; do not commit `local.properties`.
+Use JDK 21, the checked-in Gradle wrapper, Android SDK platform 37.0 and build tools
+37.0.0. Set `ANDROID_HOME` to your SDK; do not commit `local.properties`.
 Linux packaging also needs `fakeroot` and `dpkg-deb`. The desktop runtime needs
 BlueZ, an enabled BLE adapter, a graphical desktop, and permission to use the
 system Bluetooth D-Bus service. Do not run the controller as root.
@@ -63,7 +63,7 @@ this review still need the following real-device checks:
   removal, disconnect, and app exit. A severed radio link cannot deliver a stop;
   verify the robot firmware's own behavior when the link drops.
 - Disable Bluetooth, deny permission, turn the robot off during connection,
-  reconnect, and repeat. Check Android 7–11 and Android 12–16 permission paths.
+  reconnect, and repeat. Check Android 7–11 and Android 12–17 permission paths.
   Confirm robot discovery with `neverForLocation`, which Android documents may
   filter some BLE advertisements.
 - Use Android touch controls without a gamepad; verify Shoot and Shield too.
@@ -76,7 +76,7 @@ this review still need the following real-device checks:
 
 ## Google Play prerequisites
 
-As of this review, new phone/tablet apps must target API 36. This app already does.
+As of this review, new phone/tablet apps must target API 36. This app targets API 37.
 New Play apps use Android App Bundles and Play App Signing. Use a developer-owned
 upload key; never upload the original app or reuse its identity or assets.
 
@@ -136,3 +136,48 @@ Official references:
 The application minimum SDK is 24 (Android 7.0) because Play Console rejected
 the original SDK-23 bundle when automatic protection was enabled. Replacement
 uploads start at version code 2; keep the same recorded upload-signing identity.
+
+## Phone UI update, version code 3
+
+`0.1.0-preview.2` / code 3 compiles and targets Android 17 / API 37, retaining
+minimum API 24 and application ID `me.kamyk.openkamigami`. Build tools are pinned
+to 37.0.0. SDK Manager uses `platforms/android-37.0` and `build-tools/37.0.0`
+with the current Android CLI. The shared Android library also compiles at API 37.
+
+The native phone screen now has density-independent sizing, system-bar/cutout
+insets, scrollable content above a fixed Stop & disconnect control, light/dark
+colors, resource-based text and an original adaptive robot launcher icon.
+Bluetooth permission is requested when Scan is tapped. Robot controls remain
+disabled until connection and the blue-eye write complete. Scan and lighting
+operations can be canceled by Stop; canceled touch, focus loss and pause still
+request a neutral drive command. Packet details go to Logcat.
+
+The displayed Android label remains **Open Kamigami**. A Play internal-test sheet
+showing the package name with `(unreviewed)` is temporary Play listing metadata,
+not the Android label. Google documents temporary initial test names/listings for
+up to 48 hours. Keep the same application ID and update the existing Play entry.
+The maintainer still owns Console upload and listing/review work.
+
+Run the UI suite on an Android emulator without a physical robot:
+
+```sh
+./gradlew :androidApp:connectedDebugAndroidTest
+```
+
+The instrumentation runner replaces only the BLE transport. It exercises the
+real Activity, layout and touch view, including scan/connect, release/cancel,
+focus loss, unexpected disconnect, canceled scanning, recovery text and the
+fixed footer. Test screenshots go to the app's external-files `ui-evidence`
+directory and can be pulled with ADB. These are simulated robot states, not
+physical BLE evidence. Repeat at phone/small-phone sizes, landscape, large font
+and dark mode. The real-device checklist above remains required for release.
+
+Reference: [Play internal testing](https://support.google.com/googleplay/android-developer/answer/9845334?hl=en).
+
+Validation on 2026-10-23: 11 shared JVM tests and Android release lint passed.
+Five instrumentation tests passed on Android 17 at 411 × 914, 360 × 640 with
+1.5× text, 360 × 640 dark mode, and 640 × 360 landscape. Render review found the
+original stacked Stop below the fold and excess connection controls in landscape;
+the final layout fixes Stop to the footer, compacts the connected status and
+places landscape driving/battle controls side by side. Test robot state is fake.
+The original Play icon source is [assets/app-icon.svg](assets/app-icon.svg).

@@ -44,13 +44,14 @@ decisions.
 The architecture is implemented with a shared Kotlin protocol/control layer,
 native Android Bluetooth and touch/gamepad input, and Linux BlueZ plus SDL gamepad
 input. The current Android UI uses native widgets; Linux uses Compose Material.
-The screens are basic development interfaces. A polished shared visual design is
-still planned. Android provides on-screen driving and Shoot/Shield buttons;
+Android has a phone layout with system-bar/cutout insets, light/dark colors,
+connection feedback and a fixed Stop & disconnect control. The desktop interface
+remains a development screen. Android provides on-screen driving and Shoot/Shield buttons;
 Linux driving currently requires a gamepad.
 
 ## Local Smoke Test
 
-The current app is a minimal hardware control test. It scans for robots,
+The current controller scans for robots,
 connects over BLE, writes eye-color commands, can run the rainbow/flash light
 show, and sends stop before disconnect when possible.
 
@@ -64,7 +65,7 @@ Build the debug APK:
 ./gradlew :androidApp:assembleDebug
 ```
 
-Build prerequisites: JDK 21, Android SDK platform 36 and build tools 36.0.0.
+Build prerequisites: JDK 21, Android SDK platform 37.0 and build tools 37.0.0.
 Set `ANDROID_HOME` to your SDK directory (or use an untracked `local.properties`).
 
 Install it on a connected phone with USB debugging enabled:
@@ -74,7 +75,7 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Open **Open Kamigami**, grant Bluetooth permissions, tap **Scan**, then
-**Connect + blue eyes**. The Android test app currently controls one robot and
+**Connect** (sets the eyes blue). The Android test app currently controls one robot and
 also exposes **Rainbow** and **Flash** buttons for that connected robot. With a
 connected Android gamepad, the left stick drives, right trigger/R1/A shoots IR,
 and left trigger/L1/B activates a 3-second shield with a 10-second recharge.
