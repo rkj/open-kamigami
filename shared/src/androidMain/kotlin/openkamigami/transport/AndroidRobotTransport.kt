@@ -1,13 +1,11 @@
 package openkamigami.transport
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothStatusCodes
@@ -17,11 +15,16 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import openkamigami.protocol.KamigamiAdvertisement
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.KamigamiUuids
@@ -40,11 +43,13 @@ class AndroidRobotTransport(
     private var connectedRobotId: RobotId? = null
     private var connectWaiter: CompletableDeferred<Unit>? = null
     private var writeWaiter: CompletableDeferred<Unit>? = null
+    private val operations = Mutex()
 
     override val events: Flow<RobotEvent> = eventsSink.asSharedFlow()
 
     override suspend fun scan(): Flow<RobotAdvertisement> = callbackFlow {
-        val scanner = bluetoothManager.adapter.bluetoothLeScanner
+        val scanner = bluetoothManager?.adapter?.bluetoothLeScanner
+            ?: error("Turn on Bluetooth to find your robot")
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
@@ -73,18 +78,30 @@ class AndroidRobotTransport(
         }
     }
 
-    override suspend fun connect(id: RobotId) {
-        disconnect()
-        val device = bluetoothManager.adapter.getRemoteDevice(id.value)
+    override suspend fun connect(id: RobotId) = operations.withLock {
+        disconnectLocked()
+        val device = requireNotNull(bluetoothManager?.adapter) { "Bluetooth is unavailable" }
+            .getRemoteDevice(id.value)
         val waiter = CompletableDeferred<Unit>()
         connectWaiter = waiter
         connectedRobotId = id
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
         eventsSink.tryEmit(RobotEvent.Log("Connecting to ${id.value}"))
-        waiter.await()
+        try {
+            withTimeout(20_000) { waiter.await() }
+        } catch (error: Throwable) {
+            closeGatt()
+            throw error
+        } finally {
+            connectWaiter = null
+        }
     }
 
-    override suspend fun writeCommand(bytes: ByteArray) {
+    override suspend fun writeCommand(bytes: ByteArray) = operations.withLock {
+        writeCommandLocked(bytes)
+    }
+
+    private suspend fun writeCommandLocked(bytes: ByteArray): Unit = withContext(NonCancellable) {
         val characteristic = requireNotNull(commandCharacteristic) { "Robot command characteristic is not ready" }
         val activeGatt = requireNotNull(gatt) { "Robot is not connected" }
         val waiter = CompletableDeferred<Unit>()
@@ -99,18 +116,37 @@ class AndroidRobotTransport(
             @Suppress("DEPRECATION")
             activeGatt.writeCharacteristic(characteristic)
         }
-        check(accepted) { "Android rejected GATT write" }
-        waiter.await()
+        try {
+            check(accepted) { "Android rejected GATT write" }
+            withTimeout(5_000) { waiter.await() }
+        } catch (error: Throwable) {
+            // A late callback must never complete a subsequent command's waiter.
+            closeGatt()
+            throw error
+        } finally {
+            writeWaiter = null
+        }
     }
 
-    override suspend fun disconnect() {
+    override suspend fun disconnect() = withContext(NonCancellable) {
+        operations.withLock { disconnectLocked() }
+    }
+
+    private suspend fun disconnectLocked() {
         val activeGatt = gatt
         if (activeGatt != null && commandCharacteristic != null) {
-            runCatching { writeCommand(openkamigami.protocol.KamigamiProtocol.stopDrive()) }
+            runCatching { writeCommandLocked(KamigamiProtocol.stopDrive()) }
         }
-        activeGatt?.disconnect()
-        activeGatt?.close()
+        val robotId = connectedRobotId
+        closeGatt()
+        if (robotId != null) eventsSink.tryEmit(RobotEvent.Disconnected(robotId, "Disconnected"))
+    }
+
+    private fun closeGatt() {
+        val activeGatt = gatt
         gatt = null
+        runCatching { activeGatt?.disconnect() }
+        activeGatt?.close()
         commandCharacteristic = null
         notificationCharacteristic = null
         connectedRobotId = null
@@ -118,24 +154,34 @@ class AndroidRobotTransport(
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val message = "Android GATT connection failed: status=$status"
                 eventsSink.tryEmit(RobotEvent.Failure(message))
                 connectWaiter?.completeExceptionally(IllegalStateException(message))
+                writeWaiter?.completeExceptionally(IllegalStateException(message))
+                closeGatt()
                 return
             }
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     eventsSink.tryEmit(RobotEvent.Connected(RobotId(gatt.device.address)))
-                    gatt.discoverServices()
+                    if (!gatt.discoverServices()) {
+                        connectWaiter?.completeExceptionally(IllegalStateException("Service discovery was rejected"))
+                    }
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     eventsSink.tryEmit(RobotEvent.Disconnected(connectedRobotId, "Disconnected"))
+                    val error = IllegalStateException("Robot disconnected")
+                    connectWaiter?.completeExceptionally(error)
+                    writeWaiter?.completeExceptionally(error)
+                    closeGatt()
                 }
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 val message = "Android service discovery failed: status=$status"
                 eventsSink.tryEmit(RobotEvent.Failure(message))
@@ -154,13 +200,22 @@ class AndroidRobotTransport(
             commandCharacteristic = characteristic
             notificationCharacteristic = notifyCharacteristic
             if (notifyCharacteristic != null) {
-                enableNotifications(gatt, notifyCharacteristic)
+                runCatching { enableNotifications(gatt, notifyCharacteristic) }
+                    .onFailure { connectWaiter?.completeExceptionally(it) }
             } else {
                 eventsSink.tryEmit(RobotEvent.Log("Robot notification characteristic not found"))
+                servicesReady(gatt)
             }
-            val robotId = RobotId(gatt.device.address)
-            eventsSink.tryEmit(RobotEvent.ServicesReady(robotId))
-            connectWaiter?.complete(Unit)
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
+            if (descriptor.uuid != UUID.fromString(KamigamiUuids.CCCD)) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                servicesReady(gatt)
+            } else {
+                connectWaiter?.completeExceptionally(IllegalStateException("Notification setup failed: $status"))
+            }
         }
 
         override fun onCharacteristicWrite(
@@ -168,6 +223,7 @@ class AndroidRobotTransport(
             characteristic: BluetoothGattCharacteristic,
             status: Int,
         ) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 eventsSink.tryEmit(RobotEvent.CommandWritten(characteristic.value ?: byteArrayOf()))
                 writeWaiter?.complete(Unit)
@@ -183,6 +239,7 @@ class AndroidRobotTransport(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
         ) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
             characteristic.value?.let(::emitNotification)
         }
 
@@ -191,21 +248,30 @@ class AndroidRobotTransport(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
+            if (gatt !== this@AndroidRobotTransport.gatt) return
             emitNotification(value)
         }
     }
 
     private fun enableNotifications(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-        gatt.setCharacteristicNotification(characteristic, true)
-        val descriptor = characteristic.getDescriptor(UUID.fromString(KamigamiUuids.CCCD)) ?: return
-        if (Build.VERSION.SDK_INT >= 33) {
-            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+        check(gatt.setCharacteristicNotification(characteristic, true)) { "Notification registration failed" }
+        val descriptor = requireNotNull(characteristic.getDescriptor(UUID.fromString(KamigamiUuids.CCCD))) {
+            "Robot notification descriptor not found"
+        }
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            gatt.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             @Suppress("DEPRECATION")
             gatt.writeDescriptor(descriptor)
         }
+        check(accepted) { "Android rejected notification setup" }
+    }
+
+    private fun servicesReady(gatt: BluetoothGatt) {
+        eventsSink.tryEmit(RobotEvent.ServicesReady(RobotId(gatt.device.address)))
+        connectWaiter?.complete(Unit)
     }
 
     private fun emitNotification(value: ByteArray) {

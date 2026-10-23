@@ -1,6 +1,7 @@
 package openkamigami.session
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import openkamigami.protocol.EyeColor
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.toHexString
@@ -72,6 +73,7 @@ class LightShowSession(
                 runCatching {
                     writeColorWithReconnect(robot, off, reconnectAttempts, "flash-off", flash)
                 }.onFailure { error ->
+                    if (error is CancellationException) throw error
                     log("flash=$flash ${robot.label} off failed (${error.message}); writing red fallback")
                     writeColorWithReconnect(robot, fallback, reconnectAttempts, "flash-red-fallback", flash)
                 }
@@ -95,6 +97,7 @@ class LightShowSession(
                 log("$label=$tick ${robot.label} color=${color.red},${color.green},${color.blue} bytes=${command.toHexString()}")
                 return
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 log("$label=$tick ${robot.label} write attempt ${writeAttempt + 1} failed: ${error.message}")
                 runCatching { robot.transport.disconnect() }
                 if (!reconnect(robot, reconnectAttempts)) {
@@ -114,6 +117,7 @@ class LightShowSession(
                 log("Connected ${robot.label} on attempt $attempt")
                 return true
             }.onFailure { error ->
+                if (error is CancellationException) throw error
                 log("${robot.label} reconnect attempt $attempt failed: ${error.message}")
                 runCatching { robot.transport.disconnect() }
                 delay(1_000)

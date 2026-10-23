@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -71,6 +72,7 @@ fun main() {
 
 @Composable
 private fun DesktopControlScreen() {
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
     val scope = rememberCoroutineScope()
     val scanner = remember { BluezRobotTransport() }
     val robots = remember { mutableStateListOf<DesktopRobot>() }
@@ -131,7 +133,6 @@ private fun DesktopControlScreen() {
         if (controllerId == null) {
             assignments.remove(robotId)
             assignmentStore.clear(robotId)
-            driveLimiters[robotId]?.forceStopPacket(System.currentTimeMillis())
         } else {
             assignments[robotId] = controllerId
             assignmentStore.save(robotId, controllerId)
@@ -254,6 +255,16 @@ private fun DesktopControlScreen() {
         }
     }
 
+    LaunchedEffect(windowFocused) {
+        if (!windowFocused) {
+            connectedRobots().forEach { robot ->
+                val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }
+                    .forceStopPacket(System.currentTimeMillis())
+                withContext(Dispatchers.IO) { runCatching { robot.transport.writeCommand(packet) } }
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             val discovered = controllerBackend.discover()
@@ -288,7 +299,7 @@ private fun DesktopControlScreen() {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(windowFocused) {
         while (true) {
             val now = System.currentTimeMillis()
             val controllerStates = controllerBackend.poll()
@@ -302,13 +313,14 @@ private fun DesktopControlScreen() {
             prunePendingShots(now)
             val writes = connectedRobots().mapNotNull { robot ->
                 val assignedController = assignmentSnapshot[robot.id]
-                val input = assignedController?.let { inputSnapshot[it] } ?: DriveInput(0f, 0f)
-                val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }.nextPacket(input, now)
+                val input = if (windowFocused) assignedController?.let { inputSnapshot[it] } else null
+                val packet = driveLimiters.getOrPut(robot.id) { DriveCommandLimiter() }
+                    .nextPacket(input ?: DriveInput(0f, 0f), now)
                 packet?.let { robot to it }
             }
             val attackWrites = mutableListOf<AttackWrite>()
             connectedRobots().forEach { robot ->
-                val state = assignmentSnapshot[robot.id]?.let { controllerStateSnapshot[it] }
+                val state = if (windowFocused) assignmentSnapshot[robot.id]?.let { controllerStateSnapshot[it] } else null
                 val shieldState = shieldStates[robot.id] ?: ShieldState()
                 val shieldPressed = state?.shieldPressed == true
                 val wasShieldPressed = lastShieldPressedByRobot[robot.id] == true

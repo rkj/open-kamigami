@@ -23,7 +23,8 @@ as decisions instead of silently baking them into code.
   writes.
 - [x] Confirm visual direction: fresh identity, same principles, Material
   components where practical.
-- [x] Confirm build/distribution scope: local phone and PC builds only for now.
+- [x] Confirm build/distribution scope: local phone and PC builds first;
+  GitHub and Google Play preparation authorized on 2026-10-22.
 
 ## Phase 1: Shared Core
 
@@ -134,13 +135,22 @@ as decisions instead of silently baking them into code.
 - [x] Add local Android install instructions.
 - [x] Add local desktop run instructions.
 - [x] Add local signed Android debug build process.
-- [ ] Add local signed Android release build process.
+- [x] Add local signed Android release build process (environment-based upload key).
 - [x] Add local Linux/Steam Deck run-from-source process.
-- [ ] Add local Linux/Steam Deck packaging process.
-- [ ] Defer public GitHub Releases, app stores, Steam publishing, and public
-  binary distribution until there is a separate decision to support them.
+- [x] Add Linux desktop packaging configuration and CI.
+- [ ] Validate packaged app on Bazzite/Steam Deck and a clean Debian/Ubuntu system.
+- [ ] Complete the Google Play checklist in `docs/release.md` and publish after
+  real-device testing, account setup, signing, and store review.
 
 ## Decision Log
+
+### 2026-10-22: GitHub And Google Play Preparation
+
+The maintainer requested GitHub and Play Store distribution and an Android/Linux
+architecture review for family play. This supersedes the original local-only
+distribution scope below. Keep the independent controller separate from the APK
+patcher. Start with a family test, prepare CI and reproducible packages, and track
+Play account, signing, audience/privacy, and hardware checks in `docs/release.md`.
 
 ### 2026-05-25: Recommended Architecture
 

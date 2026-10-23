@@ -9,6 +9,19 @@ import openkamigami.protocol.MotorPower
 
 class DriveControlTest {
     @Test
+    fun quickReleaseStopsImmediatelyDespiteWriteRateLimit() {
+        val limiter = DriveCommandLimiter(minIntervalMs = 80)
+        limiter.nextPacket(DriveInput(1f, 0f), nowMs = 0)
+
+        assertContentEquals(
+            KamigamiProtocol.stopDrive(),
+            limiter.nextPacket(DriveInput(0f, 0f), nowMs = 1),
+        )
+        assertNull(limiter.nextPacket(DriveInput(0f, 0f), nowMs = 2))
+        assertNull(limiter.nextPacket(DriveInput(1f, 0f), nowMs = 3))
+    }
+
+    @Test
     fun mapsArcadeForwardToBothMotors() {
         val power = DriveMapper.arcade(DriveInput(forward = 1f, turn = 0f), deadZone = 0f)
 

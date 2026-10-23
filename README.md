@@ -6,7 +6,17 @@ The goal is to document the robot protocol and provide independent controller im
 
 ## Status
 
-This repository currently contains protocol notes from observed interface behavior and local interoperability analysis. It does not include the original Android APK, decompiled source, firmware files, graphics, sounds, or other proprietary assets.
+This repository contains a Kotlin Multiplatform controller for Android and Linux,
+with shared protocol and drive logic, native Android Bluetooth, and Linux BlueZ
+Bluetooth. Android has touch and gamepad controls; Linux supports multiple robots
+and gamepads. It remains a development controller pending release checks.
+
+It does not include the original Android APK, decompiled source, firmware files,
+graphics, sounds, or other proprietary assets.
+
+See [the architecture review](docs/architecture-review.md) for findings and remaining
+work, and [the release guide](docs/release.md) for reproducible builds, GitHub CI,
+Linux packaging, and Google Play requirements.
 
 ## Protocol
 
@@ -35,6 +45,9 @@ Build the debug APK:
 ./gradlew :androidApp:assembleDebug
 ```
 
+Build prerequisites: JDK 21, Android SDK platform 36 and build tools 36.0.0.
+Set `ANDROID_HOME` to your SDK directory (or use an untracked `local.properties`).
+
 Install it on a connected phone with USB debugging enabled:
 
 ```sh
@@ -47,6 +60,7 @@ also exposes **Rainbow** and **Flash** buttons for that connected robot. With a
 connected Android gamepad, the left stick drives, right trigger/R1/A shoots IR,
 and left trigger/L1/B activates a 3-second shield with a 10-second recharge.
 The Android app shows local shots, hits taken, blocks, and shield status.
+Touch users can also tap **Shoot** and **Shield** without a gamepad.
 
 ### Linux / Steam Deck
 

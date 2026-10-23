@@ -24,7 +24,10 @@ import android.widget.TextView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,8 +86,14 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     override fun onDestroy() {
-        sendStopDrive()
-        launch { session.stopAndDisconnect() }
+        // This cleanup must outlive cancellation of the Activity's scope.
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            try {
+                session.stopAndDisconnect()
+            } finally {
+                cancel()
+            }
+        }
         eventJob?.cancel()
         battleStatusJob?.cancel()
         toneGenerator.release()
@@ -93,8 +102,25 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     }
 
     override fun onPause() {
+        coroutineContext.cancelChildren()
         sendStopDrive()
         super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (eventJob?.isActive != true) eventJob = launch { transport.events.collect(::handleRobotEvent) }
+        if (battleStatusJob?.isActive != true) battleStatusJob = launch {
+            while (true) {
+                updateBattleView()
+                kotlinx.coroutines.delay(250)
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && ::transport.isInitialized) sendStopDrive()
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
@@ -209,6 +235,17 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
             text = "Flash"
             setOnClickListener { runFlash() }
         }
+        val battleControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(Button(this@MainActivity).apply {
+                text = "Shoot"
+                setOnClickListener { setAttackPressed(true); setAttackPressed(false) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Button(this@MainActivity).apply {
+                text = "Shield"
+                setOnClickListener { setShieldPressed(true); setShieldPressed(false) }
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
         val drivePad = DrivePadView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -241,6 +278,7 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
         root.addView(flash)
         root.addView(driveHint)
         root.addView(drivePad)
+        root.addView(battleControls)
         root.addView(battleView)
         root.addView(stop)
         root.addView(scroll)
@@ -264,8 +302,14 @@ class MainActivity : Activity(), CoroutineScope by MainScope() {
     private fun scanForRobot() {
         launch {
             appendLog("Scanning for robot...")
-            val result = withTimeoutOrNull(10_000) {
-                transport.scan().first()
+            val result = try {
+                withTimeoutOrNull(10_000) { transport.scan().first() }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                appendLog("Cannot scan: ${error.message}. Check Bluetooth and app permissions.")
+                requestNeededPermissions()
+                return@launch
             }
             discovered = result
             appendLog(
@@ -479,6 +523,11 @@ private class DrivePadView(context: android.content.Context) : View(context) {
     private var knobX = 0f
     private var knobY = 0f
 
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val centerX = width / 2f
@@ -516,6 +565,7 @@ private class DrivePadView(context: android.content.Context) : View(context) {
                 knobX = centerX
                 knobY = centerY
                 onInput(DriveInput(0f, 0f))
+                if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
                 invalidate()
             }
         }

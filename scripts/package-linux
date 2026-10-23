@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
+    echo "This packaging script currently supports Linux x86_64." >&2
+    exit 1
+fi
+
+./gradlew :desktopApp:createDistributable "$@"
+mkdir -p build/distributions
+tar -C desktopApp/build/compose/binaries/main/app \
+    -czf build/distributions/open-kamigami-linux-x86_64.tar.gz OpenKamigami
+echo "Created build/distributions/open-kamigami-linux-x86_64.tar.gz"

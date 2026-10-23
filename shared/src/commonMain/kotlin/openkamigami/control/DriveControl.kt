@@ -48,8 +48,6 @@ class DriveCommandLimiter(
     private var stopped = true
 
     fun nextPacket(input: DriveInput, nowMs: Long): ByteArray? {
-        if (lastSentAtMs != Long.MIN_VALUE && nowMs - lastSentAtMs < minIntervalMs) return null
-
         if (DriveMapper.isNeutral(input, deadZone)) {
             if (stopped) return null
             stopped = true
@@ -57,6 +55,8 @@ class DriveCommandLimiter(
             lastSentAtMs = nowMs
             return KamigamiProtocol.stopDrive()
         }
+
+        if (lastSentAtMs != Long.MIN_VALUE && nowMs - lastSentAtMs < minIntervalMs) return null
 
         val power = DriveMapper.arcade(input, deadZone)
         val previous = lastPower

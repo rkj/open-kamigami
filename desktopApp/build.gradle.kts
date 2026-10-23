@@ -5,7 +5,11 @@ plugins {
 }
 
 kotlin {
-    jvm()
+    jvm {
+        compilerOptions {
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+        }
+    }
 
     sourceSets {
         jvmMain.dependencies {
@@ -24,6 +28,8 @@ compose.desktop {
     application {
         mainClass = "openkamigami.desktop.MainKt"
         nativeDistributions {
+            targetFormats(org.jetbrains.compose.desktop.application.dsl.TargetFormat.Deb)
+            modules("java.naming", "java.sql", "jdk.unsupported")
             packageName = "OpenKamigami"
             packageVersion = "0.1.0"
         }

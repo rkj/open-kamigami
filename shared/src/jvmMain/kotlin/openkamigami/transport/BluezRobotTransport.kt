@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import openkamigami.protocol.KamigamiAdvertisement
 import openkamigami.protocol.KamigamiProtocol
 import openkamigami.protocol.KamigamiUuids
@@ -34,6 +36,7 @@ class BluezRobotTransport : RobotTransport {
     private var commandCharacteristicPath: String? = null
     private var notifyCharacteristicPath: String? = null
     private var notificationJob: Job? = null
+    private val operations = Mutex()
 
     override val events: Flow<RobotEvent> = eventsSink.asSharedFlow()
 
@@ -57,7 +60,8 @@ class BluezRobotTransport : RobotTransport {
         }
     }
 
-    override suspend fun connect(id: RobotId) {
+    override suspend fun connect(id: RobotId): Unit = operations.withLock {
+        if (connectedDevicePath != null) disconnectLocked()
         val device = connection.getRemoteObject(BLUEZ, id.value, Device1::class.java)
         eventsSink.tryEmit(RobotEvent.Log("BlueZ connecting to ${id.value}"))
         runCatching {
@@ -76,17 +80,26 @@ class BluezRobotTransport : RobotTransport {
         startNotifications(id.value)
         eventsSink.tryEmit(RobotEvent.Connected(id))
         eventsSink.tryEmit(RobotEvent.ServicesReady(id))
+        Unit
     }
 
-    override suspend fun writeCommand(bytes: ByteArray) {
+    override suspend fun writeCommand(bytes: ByteArray) = operations.withLock {
+        writeCommandLocked(bytes)
+    }
+
+    private fun writeCommandLocked(bytes: ByteArray) {
         val path = requireNotNull(commandCharacteristicPath) { "Robot command characteristic is not ready" }
         val characteristic = connection.getRemoteObject(BLUEZ, path, GattCharacteristic1::class.java)
         characteristic.WriteValue(bytes, emptyMap())
         eventsSink.tryEmit(RobotEvent.CommandWritten(bytes))
     }
 
-    override suspend fun disconnect() {
-        runCatching { writeCommand(KamigamiProtocol.stopDrive()) }
+    override suspend fun disconnect() = operations.withLock {
+        disconnectLocked()
+    }
+
+    private fun disconnectLocked() {
+        runCatching { writeCommandLocked(KamigamiProtocol.stopDrive()) }
         val path = connectedDevicePath
         stopNotifications()
         if (path != null) {
@@ -100,11 +113,11 @@ class BluezRobotTransport : RobotTransport {
         notifyCharacteristicPath = null
     }
 
-    suspend fun readBatteryLevel(): Int? {
-        val devicePath = connectedDevicePath ?: return null
-        val path = findBatteryCharacteristic(devicePath) ?: return null
+    suspend fun readBatteryLevel(): Int? = operations.withLock {
+        val devicePath = connectedDevicePath ?: return@withLock null
+        val path = findBatteryCharacteristic(devicePath) ?: return@withLock null
         val characteristic = connection.getRemoteObject(BLUEZ, path, GattCharacteristic1::class.java)
-        return characteristic.ReadValue(emptyMap()).firstOrNull()?.toInt()?.and(0xFF)
+        characteristic.ReadValue(emptyMap()).firstOrNull()?.toInt()?.and(0xFF)
     }
 
     private fun adapter(): Adapter1 {

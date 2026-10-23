@@ -1,6 +1,8 @@
 # Open Kamigami Architecture Design
 
-Status: draft
+Status: original design, with release preparation added 2026-10-22. See the
+[implementation review](architecture-review.md) for current findings and the
+[release guide](release.md) for Android/Linux distribution requirements.
 
 Open Kamigami is an unofficial, clean-room controller for lawfully owned
 Kamigami-compatible BLE robots. The first implementation should prove the same
@@ -45,8 +47,8 @@ before polishing either platform.
 - Firmware updates in the first release.
 - Visual programming, block editors, rule editors, or saved behavior programs.
 - Steam store publishing in the first release.
-- Public binary distribution in the first release. Local phone and PC builds are
-  the current target.
+- Publishing the original or patched proprietary APK. The independent controller
+  is being prepared for GitHub and Google Play; release checks remain required.
 - Multi-robot Android control.
 - Classroom management features such as rosters, lessons, accounts, or cloud
   sharing.
