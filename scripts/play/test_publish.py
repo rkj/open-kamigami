@@ -66,6 +66,12 @@ class PublishingSafetyTest(unittest.TestCase):
             run(api, "publish-internal", self.metadata, self.bundle)
         self.assertEqual([c[0] for c in api.calls], ["POST", "GET", "DELETE"])
 
+    def test_legacy_qa_track_is_not_used(self):
+        api = FakeAPI(track="qa")
+        with self.assertRaises(PlayError):
+            run(api, "publish-internal", self.metadata, self.bundle)
+        self.assertFalse(any("/bundles" in c[1] or c[0] == "PUT" for c in api.calls))
+
     def test_failed_upload_discards_its_edit_and_does_not_commit(self):
         api = FakeAPI(fail_upload=True)
         with self.assertRaises(PlayError):

@@ -8,9 +8,10 @@ import urllib.error
 import urllib.request
 
 PACKAGE = "me.kamyk.openkamigami"
-# Google's current API guide names the internal testing track qa. Never guess
-# or fall back to production if the account returns different track identifiers.
-TRACK = "qa"
+# The Play Edits API names the internal testing track "internal". "qa" is the
+# legacy identifier and is absent from this account's live track list, so never
+# guess or fall back to another track if "internal" is missing.
+TRACK = "internal"
 BASE = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{PACKAGE}/edits"
 UPLOAD = f"https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications/{PACKAGE}/edits"
 
@@ -82,7 +83,7 @@ def run(api, operation, metadata=None, bundle=None):
         if operation == "verify":
             return
         if TRACK not in {t["track"] for t in tracks}:
-            raise PlayError("Expected internal testing track qa is absent; inspect Play track configuration before publishing")
+            raise PlayError("Expected internal testing track internal is absent; inspect Play track configuration before publishing")
         uploaded = api.request("POST", UPLOAD + f"/{edit}/bundles?uploadType=media", bundle, media=True)
         if uploaded.get("sha256") != metadata["sha256"]:
             raise PlayError("Play stored an unexpected bundle digest")
