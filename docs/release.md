@@ -139,12 +139,6 @@ disabled until connection and the blue-eye write complete. Scan and lighting
 operations can be canceled by Stop; canceled touch, focus loss and pause still
 request a neutral drive command. Packet details go to Logcat.
 
-The displayed Android label remains **Open Kamigami**. A Play internal-test sheet
-showing the package name with `(unreviewed)` is temporary Play listing metadata,
-not the Android label. Google documents temporary initial test names/listings for
-up to 48 hours. Keep the same application ID and update the existing Play entry.
-The maintainer still owns Console upload and listing/review work.
-
 Run the UI suite on an Android emulator without a physical robot:
 
 ```sh
@@ -168,3 +162,23 @@ original stacked Stop below the fold and excess connection controls in landscape
 the final layout fixes Stop to the footer, compacts the connected status and
 places landscape driving/battle controls side by side. Test robot state is fake.
 The original Play icon source is [assets/app-icon.svg](assets/app-icon.svg).
+
+### Internal testing publication, code 3
+
+Version code 3 was published to the `internal` testing track on 2026-10-24 through
+the manual workflow, after the operator completed the Cloud Workload Identity
+binding and the app-scoped Play invitation. The signed bundle is the
+`open-kamigami.aab` asset on the
+[v0.1.0-preview.2](https://github.com/rkj/open-kamigami/releases/tag/v0.1.0-preview.2)
+pre-release, SHA-256
+`c31d38a967eb56b0e6c256db48fc2e1ffcdfb637a111b9b43288df018d1d217d`.
+
+The Edits API returns `production, beta, alpha, internal` for this app; the legacy
+`qa` identifier is absent, so PR #5 pins `internal` and fails closed if it is
+missing. The access check, `validate-bundle` (version code 3 validated and the edit
+discarded) and `publish-internal` (one commit, then a fresh-edit check) all
+succeeded: [access](https://github.com/rkj/open-kamigami/actions/runs/40055902175),
+[validation](https://github.com/rkj/open-kamigami/actions/runs/40056520955),
+[publication](https://github.com/rkj/open-kamigami/actions/runs/40056587343).
+Production was never touched. Tester delivery, Play review of the listing and
+physical robot validation remain unverified.
