@@ -84,6 +84,9 @@ def run(api, operation, metadata=None, bundle=None):
             return
         if TRACK not in {t["track"] for t in tracks}:
             raise PlayError("Expected internal testing track internal is absent; inspect Play track configuration before publishing")
+        current = api.request("GET", url + "/tracks/" + TRACK).get("releases", [])
+        print("Current internal releases: " + (", ".join(
+            f"{release.get('status', 'unknown')} " + "/".join(release.get("versionCodes", [])) for release in current) or "none"))
         uploaded = api.request("POST", UPLOAD + f"/{edit}/bundles?uploadType=media", bundle, media=True)
         if uploaded.get("sha256") != metadata["sha256"]:
             raise PlayError("Play stored an unexpected bundle digest")
