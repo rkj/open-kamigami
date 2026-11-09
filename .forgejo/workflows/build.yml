@@ -11,14 +11,11 @@ jobs:
     runs-on: kamigami-ci
     steps:
       - uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install build prerequisites
+      - name: Install Java and packaging prerequisites
         run: |
           apt-get update
-          apt-get install --yes fakeroot unzip
-      - uses: https://github.com/actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
-        with:
-          distribution: temurin
-          java-version: '21'
+          apt-get install --yes openjdk-21-jdk-headless fakeroot unzip
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
       - uses: https://github.com/gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d
         with:
           cache-disabled: true
