@@ -27,7 +27,7 @@ For the portable Linux app, extract the archive and launch
 `scripts/package-linux`. From source, launch with `./run.sh`.
 
 See [the architecture review](docs/architecture-review.md) for findings and remaining
-work, and [the release guide](docs/release.md) for reproducible builds, GitHub CI,
+work, and [the release guide](docs/release.md) for reproducible builds, Forgejo CI,
 Linux packaging, and Google Play requirements.
 
 ## Protocol
