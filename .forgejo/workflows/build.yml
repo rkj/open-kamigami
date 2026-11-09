@@ -11,6 +11,10 @@ jobs:
     runs-on: kamigami-ci
     steps:
       - uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          apt-get install --yes fakeroot unzip
       - uses: https://github.com/actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
@@ -23,12 +27,10 @@ jobs:
           cmdline-tools-version: '16111833'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
-      - name: Install Android SDK and Linux packaging tools
+      - name: Install Android SDK
         run: |
           android sdk install platforms/android-37.0
           android sdk install build-tools/37.0.0
-          apt-get update
-          apt-get install --yes fakeroot
       - name: Test Play publishing safeguards
         run: python3 -m unittest discover -s scripts/play -p 'test_*.py'
       - name: Test and build both platforms
