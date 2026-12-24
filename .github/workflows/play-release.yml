@@ -1,0 +1,69 @@
+name: Play internal release
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Verify access, validate a signed bundle, or publish to internal testing
+        type: choice
+        options: [verify, validate-bundle, publish-internal]
+        default: verify
+        required: true
+      release_tag:
+        description: GitHub release containing the signed open-kamigami.aab asset (bundle operations only)
+        type: string
+      bundle_sha256:
+        description: SHA-256 from the trusted local signed build (bundle operations only)
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-internal
+  cancel-in-progress: false
+
+jobs:
+  play:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: play-internal
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test publishing safeguards
+        run: python3 -m unittest discover -s scripts/play -p 'test_*.py'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        if: inputs.operation != 'verify'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Download and verify the signed bundle
+        if: inputs.operation != 'verify'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+        run: |
+          python3 scripts/play/verify_bundle.py
+      - name: Authenticate to Google Play without a key
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          workload_identity_provider: ${{ secrets.PLAY_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.PLAY_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Verify access or release to internal testing
+        env:
+          PLAY_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PLAY_OPERATION: ${{ inputs.operation }}
+        run: python3 scripts/play/publish.py
