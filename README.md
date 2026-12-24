@@ -16,18 +16,16 @@ graphics, sounds, or other proprietary assets.
 
 ## Downloads
 
-The [development preview release](https://github.com/rkj/open-kamigami/releases/tag/v0.1.0-preview.1)
-contains an installable Android APK, a portable Linux x86_64 app with Java bundled,
-and SHA-256 checksums. The repository is currently private, so GitHub access is
-required to download them. The APK uses development signing; this is not a Play
-Store release or a fully validated production build.
+Builds are published on the
+[Releases page](https://github.com/rkj/open-kamigami/releases) when available.
+They are development previews, not fully validated production builds.
 
 For the portable Linux app, extract the archive and launch
-`OpenKamigami/bin/OpenKamigami`. The existing local copy is built with
+`OpenKamigami/bin/OpenKamigami`. To build it yourself, run
 `scripts/package-linux`. From source, launch with `./run.sh`.
 
 See [the architecture review](docs/architecture-review.md) for findings and remaining
-work, and [the release guide](docs/release.md) for reproducible builds, Forgejo CI,
+work, and [the release guide](docs/release.md) for reproducible builds,
 Linux packaging, and Google Play requirements.
 
 ## Protocol

@@ -2,7 +2,6 @@
 
 Reviewed 2026-10-22. Publish this independently written controller repository,
 not the parent APK patcher or its local APKs, assets, firmware, or signing keys.
-The existing GitHub remote is `git@github.com:rkj/open-kamigami.git`.
 
 ## Reproduce the build
 
@@ -23,7 +22,7 @@ tar -xzf build/distributions/open-kamigami-linux-x86_64.tar.gz -C /your/chosen/f
 The tarball is for Linux x86_64 and needs no Debian package manager or system Java
 installation. Graphics, Bluetooth permissions, and controller native-library
 dependencies still need validation on the destination machine. It is suitable
-for testing on the current Bazzite host without changing the immutable OS.
+for testing on immutable distributions without changing the OS.
 
 ```sh
 ./gradlew :shared:jvmTest :androidApp:lintDebug :androidApp:assembleDebug :androidApp:bundleRelease :desktopApp:packageDeb
@@ -105,10 +104,6 @@ Before the first upload:
 - Submit the completed release for Google's review. A successful local build is
   not evidence of Play acceptance or of robot behavior on a physical device.
 
-The developer account exists, but an authenticated Play Console session and
-upload signing credentials were not available during this review. Do not
-describe the app as published until Console confirms the release.
-
 Official references:
 
 - [Play target API requirements](https://support.google.com/googleplay/android-developer/answer/11926878)
@@ -162,23 +157,3 @@ original stacked Stop below the fold and excess connection controls in landscape
 the final layout fixes Stop to the footer, compacts the connected status and
 places landscape driving/battle controls side by side. Test robot state is fake.
 The original Play icon source is [assets/app-icon.svg](assets/app-icon.svg).
-
-### Internal testing publication, code 3
-
-Version code 3 was published to the `internal` testing track on 2026-10-24 through
-the manual workflow, after the operator completed the Cloud Workload Identity
-binding and the app-scoped Play invitation. The signed bundle is the
-`open-kamigami.aab` asset on the
-[v0.1.0-preview.2](https://github.com/rkj/open-kamigami/releases/tag/v0.1.0-preview.2)
-pre-release, SHA-256
-`c31d38a967eb56b0e6c256db48fc2e1ffcdfb637a111b9b43288df018d1d217d`.
-
-The Edits API returns `production, beta, alpha, internal` for this app; the legacy
-`qa` identifier is absent, so PR #5 pins `internal` and fails closed if it is
-missing. The access check, `validate-bundle` (version code 3 validated and the edit
-discarded) and `publish-internal` (one commit, then a fresh-edit check) all
-succeeded: [access](https://github.com/rkj/open-kamigami/actions/runs/40055902175),
-[validation](https://github.com/rkj/open-kamigami/actions/runs/40056520955),
-[publication](https://github.com/rkj/open-kamigami/actions/runs/40056587343).
-Production was never touched. Tester delivery, Play review of the listing and
-physical robot validation remain unverified.
