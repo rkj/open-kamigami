@@ -9,9 +9,12 @@ on:
 jobs:
   build:
     runs-on: kamigami-ci
-    env:
-      GRADLE_USER_HOME: ${{ vars.GRADLE_USER_HOME }}
     steps:
+      - name: Reuse the runner's Gradle cache
+        run: |
+          case "${TMPDIR:-}" in
+            */tmp) echo "GRADLE_USER_HOME=${TMPDIR%/tmp}/gradle-home" >> "$GITHUB_ENV" ;;
+          esac
       - uses: https://code.forgejo.org/actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Install Java and packaging prerequisites
         run: |
