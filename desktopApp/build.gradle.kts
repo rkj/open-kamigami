@@ -32,6 +32,8 @@ compose.desktop {
             modules("java.naming", "java.sql", "jdk.unsupported")
             packageName = "OpenKamigami"
             packageVersion = "0.1.0"
+            appResourcesRootDir.set(project.layout.projectDirectory.dir("packaging"))
+            licenseFile.set(rootProject.file("LICENSE"))
         }
     }
 }

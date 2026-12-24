@@ -1,0 +1,4 @@
+Open Kamigami is MIT licensed.
+
+This app contains the Kotlin standard library, kotlinx.coroutines and JetBrains
+annotations, licensed under the Apache License 2.0. See Apache-2.0.txt.

@@ -10,6 +10,7 @@ if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
 fi
 
 ./gradlew :desktopApp:createDistributable "$@"
+test -s desktopApp/build/compose/binaries/main/app/OpenKamigami/lib/app/resources/THIRD_PARTY_NOTICES.md
 mkdir -p build/distributions
 tar -C desktopApp/build/compose/binaries/main/app \
     -czf build/distributions/open-kamigami-linux-x86_64.tar.gz OpenKamigami
